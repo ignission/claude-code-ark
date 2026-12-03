@@ -11,7 +11,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionListEntry } from "@/lib/session-sections";
 import { presentStatus } from "@/lib/status-tone";
-import { SessionListRow } from "./SessionListRow";
+import { SessionListRow, withoutRepoPrefix } from "./SessionListRow";
 
 const testDoubles = vi.hoisted(() => ({
   rowMenuVariants: vi.fn(),
@@ -173,6 +173,26 @@ describe("SessionListRowの中身", () => {
     expect(openArea.textContent).toContain(presentStatus("IDLE").label);
   });
 
+  it("ブランチがリポジトリ名で始まれば、主ラベルから先頭の<リポジトリ名>-を落とす (見出しと重なる)", () => {
+    const entry = entryOf({
+      worktree: { ...worktree, branch: "app-2376-flags" },
+    });
+    const openArea = openAreaOf(
+      mount(<SessionListRow {...rowProps({ entry })} />)
+    );
+    expect(
+      openArea.querySelector('[data-testid="session-row-label"]')?.textContent
+    ).toBe("2376-flags");
+
+    // 表示名があるときの2行目のブランチは落とさない
+    const named = openAreaOf(
+      mount(<SessionListRow {...rowProps({ entry, displayName: "旗" })} />)
+    );
+    expect(
+      named.querySelector('[data-testid="session-row-detail"]')?.textContent
+    ).toBe("app-2376-flags");
+  });
+
   it("状態の文言は見た目から外し、読み上げには残す (名前に幅を回す)", () => {
     const openArea = openAreaOf(mount(<SessionListRow {...rowProps()} />));
 
@@ -294,6 +314,20 @@ describe("SessionListRowのPRの札", () => {
     expect(
       container.querySelector('[data-testid="session-row-pr"]')
     ).toBeNull();
+  });
+});
+
+describe("withoutRepoPrefix", () => {
+  it("先頭の<リポジトリ名>-か<リポジトリ名>/だけを落とし、空になるなら落とさない", () => {
+    expect(withoutRepoPrefix("orista-2376-flags", "orista")).toBe("2376-flags");
+    expect(withoutRepoPrefix("orista/2376", "orista")).toBe("2376");
+    expect(withoutRepoPrefix("orista", "orista")).toBe("orista");
+    expect(withoutRepoPrefix("orista-", "orista")).toBe("orista-");
+    expect(withoutRepoPrefix("oristax-1", "orista")).toBe("oristax-1");
+    expect(withoutRepoPrefix("feature/orista-1", "orista")).toBe(
+      "feature/orista-1"
+    );
+    expect(withoutRepoPrefix("orista-1", "")).toBe("orista-1");
   });
 });
 

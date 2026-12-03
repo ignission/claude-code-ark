@@ -5,7 +5,9 @@
  * PRの札はチェックの結果 (✓ / ✕ / 待ち) かマージ済み・クローズを出し、押すとPRを開く。
  * 色を付けるのは落ちたときだけ (セッションの状態の色は使わない)。
  * 行はリポジトリの見出しの下に並ぶので、主ラベルにリポジトリ名は出さない。表示名があれば表示名
- * (2行目にブランチ)、無ければブランチ。行のtitleはリポジトリの絶対パス。
+ * (2行目にブランチ)、無ければブランチ。ブランチがリポジトリ名で始まるとき (`orista` の見出しの下の
+ * `orista-2376-flags`) は、主ラベルから先頭の `<リポジトリ名>-` を落とす (見出しと重なるため)。
+ * 2行目のブランチは落とさない。行のtitleはリポジトリの絶対パス。
  * 行メニューはsidebarでは右クリックと `…`、cardでは `⋮` で開き、中身は同じ。
  * どの行も同じ高さに並べる。task_start で起こした子の行も字下げせず、親の名前や子の数は出さない
  * (親子の違いを一覧で見分けさせない。mainは一覧に出さないので、親はたいてい一覧にいない)。
@@ -46,6 +48,21 @@ const PR_BADGE_TONE: Readonly<Record<PrBadgeTone, string>> = {
   muted: "bg-muted text-muted-foreground",
 };
 
+/**
+ * ブランチ名の先頭の `<リポジトリ名>-` か `<リポジトリ名>/` を落とす。
+ * 落とすと空になる (ブランチ名がリポジトリ名そのもの) ときは落とさない
+ */
+export function withoutRepoPrefix(branch: string, repoName: string): string {
+  if (!repoName) return branch;
+  for (const separator of ["-", "/"]) {
+    const prefix = `${repoName}${separator}`;
+    if (branch.startsWith(prefix) && branch.length > prefix.length) {
+      return branch.slice(prefix.length);
+    }
+  }
+  return branch;
+}
+
 export interface SessionListRowProps {
   /** "sidebar" = PCサイドバーの行、"card" = モバイル一覧のカード */
   variant: "sidebar" | "card";
@@ -79,8 +96,9 @@ export function SessionListRow({
 }: SessionListRowProps) {
   const branch =
     entry.worktree?.branch ?? getBaseName(entry.session?.worktreePath ?? "");
-  // 表示名が無いときの主ラベル。表示名にこれと同じ文字を入れたら解除として扱う
-  const fallbackLabel = branch || entry.repoName;
+  // 表示名が無いときの主ラベル。表示名にこれかブランチ名と同じ文字を入れたら解除として扱う
+  const fallbackLabel =
+    withoutRepoPrefix(branch, entry.repoName) || entry.repoName;
   const primaryLabel = displayName ?? fallbackLabel;
   const quiet = entry.statusKey === "NOT_STARTED" || entry.statusKey === "STOP";
   const badge = prStatus ? prBadge(prStatus) : null;
@@ -111,7 +129,10 @@ export function SessionListRow({
     cancelEditRef.current = false;
     if (!canceled && draft !== null) {
       const trimmed = draft.trim();
-      const next = trimmed === "" || trimmed === fallbackLabel ? null : trimmed;
+      const next =
+        trimmed === "" || trimmed === fallbackLabel || trimmed === branch
+          ? null
+          : trimmed;
       if (next !== displayName) onSaveDisplayName?.(next);
     }
     onEditingChange(false);
