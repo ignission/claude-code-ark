@@ -1536,7 +1536,6 @@ export default function Dashboard() {
               </div>
             </div>
           }
-          side={homeWorktreePath ? "right" : "left"}
           collapsed={sidebarCollapsed}
           rail={
             <SessionSidebarRail
