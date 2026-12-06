@@ -26,6 +26,11 @@ import Database from "better-sqlite3";
 import { nanoid } from "nanoid";
 import { m } from "./i18n.js";
 import { getDataDir } from "./paths.js";
+import {
+  type FirstPromptRecord,
+  type FirstPromptState,
+  parseFirstPrompt,
+} from "./task-start.js";
 
 const LEGACY_DIAGRAM_PREFIX = "docs/diagrams/";
 
@@ -111,8 +116,26 @@ interface SessionRow {
   rested_at: number | null;
   /** 人が最後にこのセッションを見た時刻 (epochミリ秒)。session-unseen-done.ts */
   seen_at: number | null;
+  /** task_start で起こした子の最初の文の送信 (task-start.ts)。それ以外のセッションは null */
+  first_prompt_state: string | null;
+  first_prompt_reason: string | null;
+  first_prompt_detail: string | null;
   created_at: string;
   updated_at: string;
+}
+
+/** 行の first_prompt_* 列を記録に戻す */
+function parseFirstPromptRow(
+  row: Pick<
+    SessionRow,
+    "first_prompt_state" | "first_prompt_reason" | "first_prompt_detail"
+  >
+): FirstPromptRecord | null {
+  return parseFirstPrompt(
+    row.first_prompt_state,
+    row.first_prompt_reason,
+    row.first_prompt_detail
+  );
 }
 
 /** データベースに保存されるメッセージの行データ */
@@ -360,6 +383,22 @@ export class SessionDatabase {
       const msg = e instanceof Error ? e.message : String(e);
       if (!msg.includes("duplicate column name")) {
         throw e;
+      }
+    }
+    // マイグレーション: sessionsテーブルにfirst_prompt_*列を追加
+    // (task_start の最初の文を、Ark の再起動をまたいで pending / sent / not_sent で残すため。task-start.ts)
+    for (const column of [
+      "first_prompt_state",
+      "first_prompt_reason",
+      "first_prompt_detail",
+    ]) {
+      try {
+        this.db.exec(`ALTER TABLE sessions ADD COLUMN ${column} TEXT`);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (!msg.includes("duplicate column name")) {
+          throw e;
+        }
       }
     }
     // 旧 root の保存値は実ファイルの移行を保証できず stale tab を作るため、
@@ -741,6 +780,77 @@ export class SessionDatabase {
       .prepare("SELECT id, seen_at FROM sessions WHERE seen_at IS NOT NULL")
       .all() as Array<{ id: string; seen_at: number }>;
     return new Map(rows.map(row => [row.id, row.seen_at]));
+  }
+
+  /**
+   * 最初の文を pending にする (task-start.ts の FirstPromptStore.begin)。
+   * 行が無ければ throw する (pending にできないと、送る権利を取れず黙って送らなくなる)
+   */
+  beginFirstPrompt(sessionId: string): void {
+    const now = new Date().toISOString();
+    const changes = this.db
+      .prepare(
+        "UPDATE sessions SET first_prompt_state = 'pending', first_prompt_reason = NULL, first_prompt_detail = NULL, updated_at = ? WHERE id = ?"
+      )
+      .run(now, sessionId).changes;
+    if (changes === 0) {
+      throw new Error(
+        `No session row to record the first prompt: ${sessionId}`
+      );
+    }
+  }
+
+  /**
+   * 最初の文の状態が from のときだけ to に変える。比較と更新を単一 SQL にして、
+   * 送る権利を 1 回だけにする (task-start.ts の FirstPromptStore.transition)
+   *
+   * @returns 変えたら true
+   */
+  transitionFirstPrompt(
+    sessionId: string,
+    from: FirstPromptState,
+    to: FirstPromptRecord
+  ): boolean {
+    const now = new Date().toISOString();
+    const reason = to.state === "not_sent" ? to.reason : null;
+    const detail = to.state === "not_sent" ? (to.detail ?? null) : null;
+    return (
+      this.db
+        .prepare(
+          "UPDATE sessions SET first_prompt_state = ?, first_prompt_reason = ?, first_prompt_detail = ?, updated_at = ? WHERE id = ? AND first_prompt_state = ?"
+        )
+        .run(to.state, reason, detail, now, sessionId, from).changes > 0
+    );
+  }
+
+  /** 最初の文の記録。task_start で起こしていないセッションや、読めない値なら null */
+  getFirstPrompt(sessionId: string): FirstPromptRecord | null {
+    const row = this.db
+      .prepare(
+        "SELECT first_prompt_state, first_prompt_reason, first_prompt_detail FROM sessions WHERE id = ?"
+      )
+      .get(sessionId) as
+      | Pick<
+          SessionRow,
+          "first_prompt_state" | "first_prompt_reason" | "first_prompt_detail"
+        >
+      | undefined;
+    return row ? parseFirstPromptRow(row) : null;
+  }
+
+  /**
+   * 送る前に Ark が止まった最初の文を interrupted にする (起動時に呼ぶ)。
+   * 待ちはメモリにしか無いので、残った pending はもう誰も送らない
+   *
+   * @returns 変えた行の数
+   */
+  interruptPendingFirstPrompts(): number {
+    const now = new Date().toISOString();
+    return this.db
+      .prepare(
+        "UPDATE sessions SET first_prompt_state = 'not_sent', first_prompt_reason = 'interrupted', first_prompt_detail = NULL, updated_at = ? WHERE first_prompt_state = 'pending'"
+      )
+      .run(now).changes;
   }
 
   /** 手動で休止にしているセッションの id → 休止にした時刻 */

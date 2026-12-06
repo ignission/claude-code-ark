@@ -1,16 +1,30 @@
+import { promises as fs } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type { ManagedSession, Worktree } from "@ark/shared";
 import { describe, expect, it, vi } from "vitest";
+import { SessionDatabase } from "./database.js";
 import {
+  DEFAULT_WAIT,
+  deliverFirstPrompt,
   deriveTaskName,
   deriveTaskTitle,
   describeDelivery,
+  describeFirstPrompt,
+  type FirstPromptRecord,
+  type FirstPromptStore,
   type LaunchState,
   looksReadyForPrompt,
+  type PromptDelivery,
+  parseFirstPrompt,
+  replyWithin,
   startTask,
+  TASK_START_REPLY_BUDGET_MS,
   type TaskStartDeps,
   validateTaskInput,
   waitForPromptReady,
 } from "./task-start.js";
+import type { TranscriptConversationState } from "./transcript-conversation.js";
 
 const WAIT = { timeoutMs: 5_000, intervalMs: 500 };
 
@@ -20,6 +34,27 @@ const state = (over: Partial<LaunchState> = {}): LaunchState => ({
   cliRecordSupported: true,
   ...over,
 });
+
+/** セッションの行の first_prompt 列と同じく、比較つきで変える記録 */
+function fakeFirstPromptStore() {
+  const records = new Map<string, FirstPromptRecord>();
+  const store: FirstPromptStore & {
+    get(sessionId: string): FirstPromptRecord | undefined;
+  } = {
+    begin: vi.fn((sessionId: string) => {
+      records.set(sessionId, { state: "pending" });
+    }),
+    transition: vi.fn(
+      (sessionId: string, from: "pending" | "sent", to: FirstPromptRecord) => {
+        if (records.get(sessionId)?.state !== from) return false;
+        records.set(sessionId, to);
+        return true;
+      }
+    ),
+    get: sessionId => records.get(sessionId),
+  };
+  return store;
+}
 
 /** readLaunchState が順に返す値を決めた、時計つきの deps */
 function fakeDeps(states: Array<LaunchState | null>) {
@@ -44,6 +79,10 @@ function fakeDeps(states: Array<LaunchState | null>) {
       return value;
     }),
     sendMessage: vi.fn(),
+    firstPrompt: fakeFirstPromptStore(),
+    conversationState: vi.fn(
+      (): TranscriptConversationState => "no-conversation"
+    ),
     recordTodoStarted: vi.fn(),
     isNameAvailable: vi.fn(async () => true),
     setDisplayName: vi.fn(),
@@ -52,7 +91,9 @@ function fakeDeps(states: Array<LaunchState | null>) {
     }),
     now: () => now,
   };
-  return deps;
+  return deps as TaskStartDeps & {
+    firstPrompt: ReturnType<typeof fakeFirstPromptStore>;
+  };
 }
 
 describe("looksReadyForPrompt", () => {
@@ -84,13 +125,16 @@ describe("waitForPromptReady", () => {
       state(),
       state(),
     ]);
-    expect(await waitForPromptReady(deps, "s1", WAIT)).toBe("ready");
+    expect((await waitForPromptReady(deps, "s1", WAIT)).outcome).toBe("ready");
     expect(deps.readLaunchState).toHaveBeenCalledTimes(5);
   });
 
   it("CLI が起動しないままならタイムアウト", async () => {
     const deps = fakeDeps([state({ cliState: null })]);
-    expect(await waitForPromptReady(deps, "s1", WAIT)).toBe("timeout");
+    expect(await waitForPromptReady(deps, "s1", WAIT)).toEqual({
+      outcome: "timeout",
+      last: state({ cliState: null }),
+    });
   });
 
   it("最後に確認の応答待ちが出ていたら awaiting", async () => {
@@ -98,18 +142,22 @@ describe("waitForPromptReady", () => {
       state({ cliState: null }),
       state({ bridgeStatus: "AWAITING", cliState: "waiting" }),
     ]);
-    expect(await waitForPromptReady(deps, "s1", WAIT)).toBe("awaiting");
+    expect((await waitForPromptReady(deps, "s1", WAIT)).outcome).toBe(
+      "awaiting"
+    );
   });
 
   it("状態ファイルを読めない環境では待たずに unsupported", async () => {
     const deps = fakeDeps([state({ cliRecordSupported: false })]);
-    expect(await waitForPromptReady(deps, "s1", WAIT)).toBe("unsupported");
+    expect((await waitForPromptReady(deps, "s1", WAIT)).outcome).toBe(
+      "unsupported"
+    );
     expect(deps.sleep).not.toHaveBeenCalled();
   });
 
   it("一度見えたセッションが消えたら gone", async () => {
     const deps = fakeDeps([state({ cliState: null }), null]);
-    expect(await waitForPromptReady(deps, "s1", WAIT)).toBe("gone");
+    expect((await waitForPromptReady(deps, "s1", WAIT)).outcome).toBe("gone");
   });
 });
 
@@ -307,7 +355,10 @@ describe("startTask", () => {
       { repoPath: "/r/app", name: "fix", prompt: "直して" },
       WAIT
     );
-    expect(await started.delivery).toEqual({ sent: false, reason: "timeout" });
+    expect(await started.delivery).toMatchObject({
+      sent: false,
+      reason: "timeout",
+    });
     expect(deps.sendMessage).not.toHaveBeenCalled();
   });
 
@@ -324,7 +375,7 @@ describe("startTask", () => {
     expect(await started.delivery).toEqual({
       sent: false,
       reason: "error",
-      error: "Session not found",
+      detail: "Session not found",
     });
   });
 
@@ -361,7 +412,326 @@ describe("describeDelivery", () => {
       "確認の応答"
     );
     expect(
-      describeDelivery({ sent: false, reason: "error", error: "boom" })
+      describeDelivery({ sent: false, reason: "error", detail: "boom" })
     ).toContain("boom");
+  });
+});
+
+describe("describeFirstPrompt", () => {
+  it("送信待ちは、自分で送らず task_list で確かめるよう頼む", () => {
+    const text = describeFirstPrompt({ state: "pending" });
+    expect(text).toContain("task_start を呼び直したりせず");
+    expect(text).toContain("firstPrompt");
+  });
+
+  it("先に会話が始まっていた、Ark が再起動した、をそれぞれ言う", () => {
+    expect(
+      describeFirstPrompt({ state: "not_sent", reason: "already_started" })
+    ).toContain("二重に送らない");
+    expect(
+      describeFirstPrompt({ state: "not_sent", reason: "interrupted" })
+    ).toContain("再起動");
+  });
+});
+
+describe("parseFirstPrompt", () => {
+  it("行の値を記録に戻す", () => {
+    expect(parseFirstPrompt("pending", null, null)).toEqual({
+      state: "pending",
+    });
+    expect(parseFirstPrompt("not_sent", "timeout", "d")).toEqual({
+      state: "not_sent",
+      reason: "timeout",
+      detail: "d",
+    });
+  });
+
+  it("記録が無いか、知らない値なら null (送れたことにしない)", () => {
+    expect(parseFirstPrompt(null, null, null)).toBeNull();
+    expect(parseFirstPrompt("not_sent", "mystery", null)).toBeNull();
+    expect(parseFirstPrompt("done", null, null)).toBeNull();
+  });
+});
+
+describe("deliverFirstPrompt", () => {
+  const notReady = state({ cliState: null });
+
+  it("起動を待って 1 回だけ送り、記録を pending から sent にする", async () => {
+    const deps = fakeDeps([notReady, state(), state()]);
+    expect(await deliverFirstPrompt(deps, "s1", "直して", WAIT)).toEqual({
+      sent: true,
+    });
+    expect(deps.firstPrompt.begin).toHaveBeenCalledWith("s1");
+    expect(deps.firstPrompt.get("s1")).toEqual({ state: "sent" });
+    expect(deps.sendMessage).toHaveBeenCalledTimes(1);
+    expect(deps.sendMessage).toHaveBeenCalledWith("s1", "直して");
+  });
+
+  it("遅い起動 (60 秒より後に送れる状態になる) でも、既定の待ちの間なら送る", async () => {
+    // 500ms 間隔で 200 回 (100 秒) 起動していないまま、そのあと送れる状態になる
+    const deps = fakeDeps([...Array(200).fill(notReady), state(), state()]);
+    expect(await deliverFirstPrompt(deps, "s1", "x", DEFAULT_WAIT)).toEqual({
+      sent: true,
+    });
+    expect(deps.now()).toBeGreaterThan(60_000);
+    expect(deps.sendMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it("待ちの上限まで送れる状態にならなければ、最後に見た状態を detail に残して not_sent", async () => {
+    const deps = fakeDeps([state({ bridgeStatus: "READY", cliState: null })]);
+    const result = await deliverFirstPrompt(deps, "s1", "x", WAIT);
+    expect(result).toEqual({
+      sent: false,
+      reason: "timeout",
+      detail: "last observed: bridgeStatus=READY, cliState=none",
+    });
+    expect(deps.firstPrompt.get("s1")).toEqual({
+      state: "not_sent",
+      reason: "timeout",
+      detail: "last observed: bridgeStatus=READY, cliState=none",
+    });
+    expect(deps.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("送信に失敗したら not_sent (error) を残し、再試行しない", async () => {
+    const deps = fakeDeps([state(), state()]);
+    vi.mocked(deps.sendMessage).mockImplementation(() => {
+      throw new Error("tmux gone");
+    });
+    expect(await deliverFirstPrompt(deps, "s1", "x", WAIT)).toEqual({
+      sent: false,
+      reason: "error",
+      detail: "tmux gone",
+    });
+    expect(deps.sendMessage).toHaveBeenCalledTimes(1);
+    expect(deps.firstPrompt.get("s1")).toEqual({
+      state: "not_sent",
+      reason: "error",
+      detail: "tmux gone",
+    });
+  });
+
+  it("端末から先に送られて会話が始まっていたら (作業のあと IDLE に戻っても) 送らない", async () => {
+    // 親が tmux へ直接送った → 作業中 → 応答が終わって IDLE (送ってよい状態に見える)
+    const deps = fakeDeps([
+      notReady,
+      state({ bridgeStatus: "THINK", cliState: "busy" }),
+      state({ bridgeStatus: "IDLE" }),
+      state({ bridgeStatus: "IDLE" }),
+    ]);
+    vi.mocked(deps.conversationState).mockReturnValue("has-conversation");
+    expect(await deliverFirstPrompt(deps, "s1", "x", WAIT)).toEqual({
+      sent: false,
+      reason: "already_started",
+    });
+    expect(deps.sendMessage).not.toHaveBeenCalled();
+    expect(deps.firstPrompt.get("s1")).toEqual({
+      state: "not_sent",
+      reason: "already_started",
+    });
+  });
+
+  it("待っている間に Ark のチャットから送られたら (記録が先に not_sent になる) 送らない", async () => {
+    const deps = fakeDeps([notReady, notReady, state(), state()]);
+    vi.mocked(deps.readLaunchState).mockImplementation(
+      (() => {
+        const seq = [notReady, notReady, state(), state()];
+        let i = 0;
+        return () => {
+          // 2 回目の観測の前に、人が session:send で送った
+          if (i === 1) {
+            deps.firstPrompt.transition("s1", "pending", {
+              state: "not_sent",
+              reason: "already_started",
+            });
+          }
+          return seq[Math.min(i++, seq.length - 1)] ?? null;
+        };
+      })()
+    );
+    expect(await deliverFirstPrompt(deps, "s1", "x", WAIT)).toEqual({
+      sent: false,
+      reason: "already_started",
+    });
+    expect(deps.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("人が送ったあとに待ちが切れても、already_started の記録を timeout で上書きしない", async () => {
+    const deps = fakeDeps([notReady]);
+    vi.mocked(deps.readLaunchState).mockImplementation(() => {
+      deps.firstPrompt.transition("s1", "pending", {
+        state: "not_sent",
+        reason: "already_started",
+      });
+      return notReady;
+    });
+    expect(await deliverFirstPrompt(deps, "s1", "x", WAIT)).toEqual({
+      sent: false,
+      reason: "already_started",
+    });
+    expect(deps.firstPrompt.get("s1")).toEqual({
+      state: "not_sent",
+      reason: "already_started",
+    });
+  });
+
+  it("送ったあとに同じセッションで呼ばれても (再試行)、送り直さない", async () => {
+    const deps = fakeDeps([state()]);
+    expect(await deliverFirstPrompt(deps, "s1", "x", WAIT)).toEqual({
+      sent: true,
+    });
+    // 行は sent のまま。送る権利 (pending → sent) はもう取れない
+    vi.mocked(deps.firstPrompt.begin).mockImplementation(() => {});
+    expect(await deliverFirstPrompt(deps, "s1", "x", WAIT)).toEqual({
+      sent: false,
+      reason: "already_started",
+    });
+    expect(deps.sendMessage).toHaveBeenCalledTimes(1);
+    expect(deps.firstPrompt.get("s1")).toEqual({ state: "sent" });
+  });
+
+  it("会話が無いと確かめられなければ (transcript を読めない) 送らない", async () => {
+    const deps = fakeDeps([state(), state()]);
+    vi.mocked(deps.conversationState).mockReturnValue("unknown");
+    expect(await deliverFirstPrompt(deps, "s1", "x", WAIT)).toMatchObject({
+      sent: false,
+      reason: "error",
+    });
+    expect(deps.sendMessage).not.toHaveBeenCalled();
+    expect(deps.firstPrompt.get("s1")).toMatchObject({
+      state: "not_sent",
+      reason: "error",
+    });
+  });
+
+  it("本物の DB の行で、1 回だけ送って sent を残す", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "ark-first-prompt-"));
+    const db = new SessionDatabase(path.join(dir, "test.db"));
+    try {
+      db.upsertSession({
+        id: "s1",
+        worktreeId: "wt1",
+        worktreePath: "/r/app-fix",
+        status: "active",
+      });
+      const deps = {
+        ...fakeDeps([state(), state()]),
+        firstPrompt: {
+          begin: (id: string) => db.beginFirstPrompt(id),
+          transition: (
+            id: string,
+            from: "pending" | "sent",
+            to: FirstPromptRecord
+          ) => db.transitionFirstPrompt(id, from, to),
+        },
+      };
+      expect(await deliverFirstPrompt(deps, "s1", "x", WAIT)).toEqual({
+        sent: true,
+      });
+      expect(db.getFirstPrompt("s1")).toEqual({ state: "sent" });
+      // 行が無いセッションでは pending にできないので、送らずに error を返す
+      expect(
+        await deliverFirstPrompt(deps, "nowhere", "x", WAIT)
+      ).toMatchObject({ sent: false, reason: "error" });
+      expect(deps.sendMessage).toHaveBeenCalledTimes(1);
+    } finally {
+      db.close();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("記録を読み書きできなくても reject しない", async () => {
+    const deps = fakeDeps([state(), state()]);
+    vi.mocked(deps.firstPrompt.begin).mockImplementation(() => {
+      throw new Error("db locked");
+    });
+    vi.mocked(deps.firstPrompt.transition).mockImplementation(() => {
+      throw new Error("db locked");
+    });
+    expect(await deliverFirstPrompt(deps, "s1", "x", WAIT)).toEqual({
+      sent: false,
+      reason: "error",
+      detail: "db locked",
+    });
+    expect(deps.sendMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe("replyWithin", () => {
+  /** 予算の待ちだけをすぐ終わらせる (delivery の時計とは別) */
+  const instant = { sleep: vi.fn(async () => {}) };
+
+  it("送り終えていれば sent で返す", async () => {
+    expect(
+      await replyWithin(instant, Promise.resolve({ sent: true }), 1_000)
+    ).toEqual({
+      firstPrompt: "sent",
+      promptSent: true,
+      message: "最初の文を送りました",
+    });
+  });
+
+  it("送れなかったと分かっていれば not_sent と理由を返す", async () => {
+    const reply = await replyWithin(
+      instant,
+      Promise.resolve<PromptDelivery>({ sent: false, reason: "gone" }),
+      1_000
+    );
+    expect(reply).toMatchObject({ firstPrompt: "not_sent", promptSent: false });
+    expect(reply.message).toContain("止められた");
+  });
+
+  it("予算の内に終わらなければ pending で返し、送信は続く", async () => {
+    let resolve: (value: PromptDelivery) => void = () => {};
+    const delivery = new Promise<PromptDelivery>(r => {
+      resolve = r;
+    });
+    const reply = await replyWithin(instant, delivery, 1_000);
+    expect(reply.firstPrompt).toBe("pending");
+    expect(reply.promptSent).toBe(false);
+    expect(reply.message).toContain("task_list");
+    resolve({ sent: true });
+    expect(await delivery).toEqual({ sent: true });
+  });
+
+  it("予算を使い切っていても (負の値) 待たずに返す", async () => {
+    const sleep = vi.fn(async () => {});
+    await replyWithin({ sleep }, new Promise<PromptDelivery>(() => {}), -5);
+    expect(sleep).toHaveBeenCalledWith(0);
+  });
+
+  it("返すまでの上限は、Claude Code の打ち切り (60 秒) より短い", () => {
+    expect(TASK_START_REPLY_BUDGET_MS).toBeLessThan(60_000);
+  });
+
+  it("起動が送れる状態にならなくても (2026-12-06 の事例)、task_start は予算の内に返し、Ark は待ち続けて送る", async () => {
+    // 予算の 40 秒を過ぎても起動を確かめられず、100 秒後に送れる状態になる
+    const notReady = state({ cliState: null });
+    const deps = fakeDeps([...Array(200).fill(notReady), state(), state()]);
+    const started = await startTask(
+      deps,
+      { repoPath: "/r/app", name: "fix", prompt: "直して" },
+      DEFAULT_WAIT
+    );
+    // 予算の待ちは、delivery の時計で 40 秒たったところで切れる
+    let budgetEnds: () => void = () => {};
+    const budget = {
+      sleep: () =>
+        new Promise<void>(r => {
+          budgetEnds = r;
+        }),
+    };
+    const replying = replyWithin(
+      budget,
+      started.delivery,
+      TASK_START_REPLY_BUDGET_MS
+    );
+    budgetEnds();
+    const reply = await replying;
+    expect(reply.firstPrompt).toBe("pending");
+    expect(deps.sendMessage).not.toHaveBeenCalled();
+    expect(await started.delivery).toEqual({ sent: true });
+    expect(deps.sendMessage).toHaveBeenCalledTimes(1);
+    expect(deps.firstPrompt.get("s1")).toEqual({ state: "sent" });
   });
 });

@@ -31,6 +31,10 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import express from "express";
 import { z } from "zod";
 import { getErrorMessage } from "./errors.js";
+import type {
+  FirstPromptNotSentReason,
+  FirstPromptState,
+} from "./task-start.js";
 
 /** text content だけの CallToolResult を生成するヘルパー */
 function textResult(text: string) {
@@ -86,6 +90,15 @@ export interface TaskListItem {
     isDraft: boolean;
     checks: "none" | "pending" | "passed" | "failed";
   } | null;
+  /**
+   * task_start で渡した最初の文の送信 (task-start.ts の「最初の文はArkが届ける」)。
+   * 記録が無ければ null。文そのものは返さない
+   */
+  firstPrompt: {
+    state: FirstPromptState;
+    reason: FirstPromptNotSentReason | null;
+    message: string;
+  } | null;
 }
 
 /** Bridge の状態を、一覧のセクションと同じ 3 区分に寄せる (web の status-tone.ts と同じ分け方) */
@@ -111,7 +124,12 @@ export function taskStateOf(
 export interface TaskStartToolResult {
   worktreePath: string;
   branch: string;
-  /** 最初の文を送れたか。送れなかった理由は message にある */
+  /**
+   * 最初の文の送信。pending は返す時点で起動を待っていて、Ark が送信を続ける
+   * (task-start.ts の「MCP の task_start は 60 秒で打ち切られる」)
+   */
+  firstPrompt: FirstPromptState;
+  /** firstPrompt が sent のときだけ true。送れなかった理由は message にある */
   promptSent: boolean;
   message: string;
 }
@@ -119,7 +137,8 @@ export interface TaskStartToolResult {
 export interface BoardMcpDeps {
   /**
    * 呼び出し元の worktree を親にして、子タスクの worktree とセッションを起こし、
-   * 起動を待って prompt を送る。worktree の作成か起動に失敗したら throw する
+   * 起動を待って prompt を送る。送信が長引けば、送り終える前に pending で返す。
+   * worktree の作成か起動に失敗したら throw する
    */
   startTask(
     worktreePath: string,
@@ -342,9 +361,10 @@ export function createBoardMcpServer(
       description:
         "Start a child task in a separate git worktree. Creates a worktree on a new branch with the caller's worktree as its parent, " +
         "starts an Ark session, waits for it to start, and sends prompt as the first message. The child appears as its own row in Ark's list. " +
+        "If the session is slow to start, this tool returns before the message is sent with firstPrompt: pending, and Ark keeps waiting and sends it once (do not send it yourself and do not call task_start again; check firstPrompt in task_list). " +
         "By default the worktree is created in the caller's repository; pass repo to start the task in another repository. " +
         "The child's result is not returned, and this tool does not wait for it (the user watches the progress in Ark; call task_list when you need the current state of your children). " +
-        "Returns the new worktree's path and branch name, and whether prompt was sent (promptSent).",
+        "Returns the new worktree's path and branch name, and the state of the first message (firstPrompt: sent, pending, or not_sent with the reason in message; promptSent is true only when sent).",
       inputSchema: {
         name: z
           .string()
@@ -394,6 +414,8 @@ export function createBoardMcpServer(
         "List the child tasks you started with task_start that still have an Ark session, with each one's current state. " +
         "state is working (Claude is running), your_turn (waiting for the user's reply or a confirmation), resting (nothing asked yet, or stopped), or unknown (the screen could not be read). " +
         "Also returns the repository, the worktree path, the branch, and the pull request with its checks when one exists. " +
+        "firstPrompt tells whether the first message given to task_start reached the child: sent, pending (Ark is still waiting for the session to start and will send it), or not_sent with a reason " +
+        "(already_started means a conversation had already begun, so Ark did not send it to avoid a duplicate; interrupted means Ark restarted before sending). It is null for a child without a record. " +
         "It does not return what the child said or did; read the child's worktree or its pull request for that. Ark never reports a child's progress to you on its own, so call this when the user asks how a task is going.",
       inputSchema: {},
     },

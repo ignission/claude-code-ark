@@ -65,6 +65,8 @@ export const serverGit: Messages["serverGit"] = {
       "Use only letters, digits, and . _ - / in the task name (it becomes the branch name)",
     promptEmpty: "Prompt is empty",
     promptSent: "Sent the first message",
+    promptPending:
+      "Waiting for claude to start. Ark will send the first message once it is ready. Don't send it yourself or call task_start again; check firstPrompt in task_list",
     notSentAwaiting:
       "The session is waiting for a confirmation, so the first message wasn't sent (open the session, answer it, then send the message)",
     notSentTimeout:
@@ -72,6 +74,10 @@ export const serverGit: Messages["serverGit"] = {
     notSentUnsupported:
       "Can't confirm that claude started in this environment, so the first message wasn't sent",
     notSentGone: "The session was stopped, so the first message wasn't sent",
+    notSentAlreadyStarted:
+      "A conversation had already started in the session, so the first message wasn't sent (to avoid sending it twice)",
+    notSentInterrupted:
+      "Ark restarted before sending the first message, so it wasn't sent",
     sendFailed: (reason: string) =>
       `Failed to send the first message: ${reason}`,
   },

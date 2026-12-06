@@ -17,9 +17,42 @@
  * - bridgeStatus が READY か IDLE (画面に許諾や確認のメニューが出ていない)
  *
  * AWAITING (フォルダの信頼の確認など) が出ていたら送らない。答えるのは人なので、
- * タイムアウトまで待ち、送らずに返す。状態ファイルを読めない環境 (/proc の無い macOS)
- * では起動を確かめられないので、待たずに送らない。どちらの場合も worktree とセッションは
- * 消さない (起動したところまでは成功している。文は人か親の Claude が送り直せる)。
+ * 待ちの上限 (DEFAULT_WAIT) まで待ち、それでも出ていれば送らずに終える。状態ファイルを
+ * 読めない環境 (/proc の無い macOS) では起動を確かめられないので、待たずに送らない。
+ * どちらの場合も worktree とセッションは消さない (起動したところまでは成功している)。
+ * 上限まで送れなかったときは、最後に見た bridgeStatus と CLI の状態を detail に残す
+ * (送ってよいと判定しなかった理由を、あとから追えるように)。
+ *
+ * ## 最初の文はArkが届ける (deliverFirstPrompt)
+ *
+ * 送信は startTask の呼び出し元を待たせずに Ark の中で続け、結果はセッションの行
+ * (SQLite) に持つ。親の Claude は task_list の firstPrompt で読む。
+ *
+ * - pending: 起動を待っている。Ark が送る
+ * - sent: send-keys で送った
+ * - not_sent: 送っていない。reason に理由。already_started は会話が既に始まっていた
+ *   (人か親が先に送った)、interrupted は送る前に Ark が再起動した
+ *
+ * 行に持つのは、送る前に Ark が再起動すると待ちが消えるため。起動時に pending の行を
+ * interrupted にして、黙って成功に見せない。再起動のあとに送り直すことはしない
+ * (止まる前に送ったかを確かめられず、二重に送りうる)。
+ *
+ * **二重に送らない。** 送れるのは 1 回だけで、送る直前に行を pending から sent へ、
+ * 比較と更新を 1 つの SQL で変えられたときだけ send-keys する (FirstPromptStore.transition)。
+ * Ark のチャットから先に送られたら、同じ方法で pending を already_started にする
+ * (index.ts の session:send)。端末から直接打たれた分は行に現れないので、送る直前に
+ * transcript に会話があるかも見る。会話が無いと確かめられない (transcript を読めない) ときも
+ * 送らない。送信は失敗しても再試行しない (途中まで打ち込んだかを確かめられない)。
+ *
+ * ## MCP の task_start は 60 秒で打ち切られる
+ *
+ * Claude Code (2.1.337 で実測) は HTTP の MCP サーバーへのツール呼び出しを 60 秒で打ち切り、
+ * `The operation timed out.` を返す (MCP_TOOL_TIMEOUT を設定していないとき)。打ち切られると
+ * 親には作れたかも分からない。そこで task_start は呼ばれてから TASK_START_REPLY_BUDGET_MS で
+ * 返す (replyWithin)。それまでに送れていなければ pending と返し、送信は上のとおり Ark が続ける。
+ * pending のときは、親が自分で送ったり task_start を呼び直したりしないよう、返す文で頼む。
+ * 打ち切りの前に返せるのは、worktree の作成とセッションの起動が済んでいる場合だけで、
+ * 作成そのものが 60 秒を超えたときは打ち切られる (作成の失敗を返すために、作成は待つ)。
  *
  * ## 名前を省いたとき
  *
@@ -54,6 +87,7 @@ import type {
 import type { CliSessionState } from "./cli-session-status.js";
 import { getErrorMessage } from "./errors.js";
 import { m } from "./i18n.js";
+import type { TranscriptConversationState } from "./transcript-conversation.js";
 
 export interface LaunchState {
   bridgeStatus: BridgeSessionStatus;
@@ -77,6 +111,13 @@ export interface TaskStartDeps {
   /** セッションが無いか画面を取れなければ null */
   readLaunchState(sessionId: string): LaunchState | null;
   sendMessage(sessionId: string, message: string): void;
+  /** 最初の文の送信の記録 (セッションの行) */
+  firstPrompt: FirstPromptStore;
+  /**
+   * セッションの transcript に会話が既にあるか (端末から直接打たれた文を見つける)。
+   * 判定できなければ "unknown"
+   */
+  conversationState(sessionId: string): TranscriptConversationState;
   /** 分岐TODOから起こしたとき、始めた先を記録する (失敗しても続ける) */
   recordTodoStarted?(todoId: string, worktreePath: string): void;
   /**
@@ -101,10 +142,76 @@ export interface TaskStartInput {
   todoId?: string;
 }
 
+/** 最初の文を送らなかった理由 */
+export type FirstPromptNotSentReason =
+  | "awaiting"
+  | "timeout"
+  | "unsupported"
+  | "gone"
+  | "error"
+  | "already_started"
+  | "interrupted";
+
+const NOT_SENT_REASONS: ReadonlySet<string> = new Set<FirstPromptNotSentReason>(
+  [
+    "awaiting",
+    "timeout",
+    "unsupported",
+    "gone",
+    "error",
+    "already_started",
+    "interrupted",
+  ]
+);
+
+/** 行に保存した値を記録に戻す。記録が無いか、知らない値なら null */
+export function parseFirstPrompt(
+  state: string | null,
+  reason: string | null,
+  detail: string | null
+): FirstPromptRecord | null {
+  if (state === "pending" || state === "sent") return { state };
+  if (state !== "not_sent" || reason === null || !NOT_SENT_REASONS.has(reason))
+    return null;
+  return {
+    state,
+    reason: reason as FirstPromptNotSentReason,
+    ...(detail === null ? {} : { detail }),
+  };
+}
+
+/** セッションの行に持つ、最初の文の送信の記録 (冒頭の「最初の文はArkが届ける」) */
+export type FirstPromptRecord =
+  | { state: "pending" }
+  | { state: "sent" }
+  | { state: "not_sent"; reason: FirstPromptNotSentReason; detail?: string };
+
+export type FirstPromptState = FirstPromptRecord["state"];
+
+export interface FirstPromptStore {
+  /** 起動したセッションの最初の文を pending にする。行が無ければ throw する */
+  begin(sessionId: string): void;
+  /**
+   * 今の状態が from のときだけ to に変える (比較と更新を 1 つの SQL で行う)。
+   * 変えたら true
+   */
+  transition(
+    sessionId: string,
+    from: "pending" | "sent",
+    to: FirstPromptRecord
+  ): boolean;
+}
+
+/** startTask の delivery の結果。interrupted は再起動のあとの記録にだけ現れる */
 export type PromptDelivery =
   | { sent: true }
-  | { sent: false; reason: "awaiting" | "timeout" | "unsupported" | "gone" }
-  | { sent: false; reason: "error"; error: string };
+  | {
+      sent: false;
+      reason: Exclude<FirstPromptNotSentReason, "interrupted">;
+      detail?: string;
+    };
+
+type NotSent = Extract<PromptDelivery, { sent: false }>;
 
 export interface TaskStarted {
   sessionId: string;
@@ -119,7 +226,20 @@ export interface WaitOptions {
   intervalMs: number;
 }
 
-export const DEFAULT_WAIT: WaitOptions = { timeoutMs: 60_000, intervalMs: 500 };
+/**
+ * 起動を待つ上限。呼び出し元を待たせないので、確認のメニューに人が答える時間と、
+ * 重い起動の分を見込んで長めに取る
+ */
+export const DEFAULT_WAIT: WaitOptions = {
+  timeoutMs: 180_000,
+  intervalMs: 500,
+};
+
+/**
+ * task_start が結果を返すまでの上限 (呼ばれてから)。Claude Code がツールの呼び出しを
+ * 打ち切る 60 秒 (冒頭の「MCP の task_start は 60 秒で打ち切られる」) より前に返す
+ */
+export const TASK_START_REPLY_BUDGET_MS = 40_000;
 
 /** 1 回の観測で、送ってよい状態に見えるか */
 export function looksReadyForPrompt(state: LaunchState): boolean {
@@ -127,6 +247,12 @@ export function looksReadyForPrompt(state: LaunchState): boolean {
     state.cliState === "idle" &&
     (state.bridgeStatus === "READY" || state.bridgeStatus === "IDLE")
   );
+}
+
+export interface WaitResult {
+  outcome: "ready" | "awaiting" | "timeout" | "unsupported" | "gone";
+  /** 最後に見た状態 (一度も見えなければ null) */
+  last: LaunchState | null;
 }
 
 /**
@@ -137,26 +263,133 @@ export async function waitForPromptReady(
   deps: Pick<TaskStartDeps, "readLaunchState" | "sleep" | "now">,
   sessionId: string,
   options: WaitOptions = DEFAULT_WAIT
-): Promise<"ready" | "awaiting" | "timeout" | "unsupported" | "gone"> {
+): Promise<WaitResult> {
   const deadline = deps.now() + options.timeoutMs;
   let readyStreak = 0;
-  let lastWasAwaiting = false;
-  let seen = false;
+  let last: LaunchState | null = null;
   while (deps.now() < deadline) {
     const state = deps.readLaunchState(sessionId);
     if (state) {
-      seen = true;
-      if (!state.cliRecordSupported) return "unsupported";
-      lastWasAwaiting = state.bridgeStatus === "AWAITING";
+      last = state;
+      if (!state.cliRecordSupported) return { outcome: "unsupported", last };
       readyStreak = looksReadyForPrompt(state) ? readyStreak + 1 : 0;
-      if (readyStreak >= 2) return "ready";
-    } else if (seen) {
+      if (readyStreak >= 2) return { outcome: "ready", last };
+    } else if (last) {
       // 一度は見えていたセッションが消えた (止められた)
-      return "gone";
+      return { outcome: "gone", last };
     }
     await deps.sleep(options.intervalMs);
   }
-  return lastWasAwaiting ? "awaiting" : "timeout";
+  return {
+    outcome: last?.bridgeStatus === "AWAITING" ? "awaiting" : "timeout",
+    last,
+  };
+}
+
+/** 送れなかったときに残す、最後に見た状態 */
+function describeLastState(last: LaunchState | null): string {
+  if (!last) return "the session was never observed";
+  return `last observed: bridgeStatus=${last.bridgeStatus}, cliState=${last.cliState ?? "none"}`;
+}
+
+/**
+ * 起動を待って最初の文を 1 回だけ送り、結果をセッションの行に残す (reject しない)。
+ * 決まりは冒頭の「最初の文はArkが届ける」
+ */
+export async function deliverFirstPrompt(
+  deps: Pick<
+    TaskStartDeps,
+    | "readLaunchState"
+    | "sleep"
+    | "now"
+    | "sendMessage"
+    | "firstPrompt"
+    | "conversationState"
+  >,
+  sessionId: string,
+  prompt: string,
+  options: WaitOptions = DEFAULT_WAIT
+): Promise<PromptDelivery> {
+  /** pending のままなら送らなかった理由を残す。先に人が送っていれば already_started を返す */
+  const finish = (notSent: NotSent): PromptDelivery => {
+    try {
+      const recorded = deps.firstPrompt.transition(sessionId, "pending", {
+        state: "not_sent",
+        reason: notSent.reason,
+        ...(notSent.detail === undefined ? {} : { detail: notSent.detail }),
+      });
+      return recorded ? notSent : { sent: false, reason: "already_started" };
+    } catch (error) {
+      console.error(
+        `[Task] Failed to record the first prompt (${sessionId}): ${getErrorMessage(error)}`
+      );
+      return notSent;
+    }
+  };
+
+  try {
+    deps.firstPrompt.begin(sessionId);
+  } catch (error) {
+    // 記録できなければ、送る権利 (pending → sent) を取れない。送らずに理由を返す
+    return { sent: false, reason: "error", detail: getErrorMessage(error) };
+  }
+  try {
+    const { outcome, last } = await waitForPromptReady(
+      deps,
+      sessionId,
+      options
+    );
+    if (outcome !== "ready") {
+      return finish({
+        sent: false,
+        reason: outcome,
+        ...(outcome === "timeout" || outcome === "awaiting"
+          ? { detail: describeLastState(last) }
+          : {}),
+      });
+    }
+    const conversation = deps.conversationState(sessionId);
+    if (conversation === "has-conversation") {
+      return finish({ sent: false, reason: "already_started" });
+    }
+    // 会話が無いと確かめられなければ送らない (二重に送るより、送らなかったと見せる)
+    if (conversation === "unknown") {
+      return finish({
+        sent: false,
+        reason: "error",
+        detail: "could not confirm that no conversation had started",
+      });
+    }
+    // 送る権利を取る。取れなければ、待っている間に人が送った
+    if (!deps.firstPrompt.transition(sessionId, "pending", { state: "sent" })) {
+      return { sent: false, reason: "already_started" };
+    }
+  } catch (error) {
+    return finish({
+      sent: false,
+      reason: "error",
+      detail: getErrorMessage(error),
+    });
+  }
+
+  try {
+    deps.sendMessage(sessionId, prompt);
+    return { sent: true };
+  } catch (error) {
+    const detail = getErrorMessage(error);
+    try {
+      deps.firstPrompt.transition(sessionId, "sent", {
+        state: "not_sent",
+        reason: "error",
+        detail,
+      });
+    } catch (recordError) {
+      console.error(
+        `[Task] Failed to record the first prompt (${sessionId}): ${getErrorMessage(recordError)}`
+      );
+    }
+    return { sent: false, reason: "error", detail };
+  }
 }
 
 /**
@@ -313,16 +546,16 @@ export async function startTask(
     input.parentWorktreePath
   );
 
-  const delivery = (async (): Promise<PromptDelivery> => {
-    try {
-      const ready = await waitForPromptReady(deps, session.id, options);
-      if (ready !== "ready") return { sent: false, reason: ready };
-      deps.sendMessage(session.id, prompt);
-      return { sent: true };
-    } catch (error) {
-      return { sent: false, reason: "error", error: getErrorMessage(error) };
+  const delivery = deliverFirstPrompt(deps, session.id, prompt, options).then(
+    result => {
+      if (!result.sent) {
+        console.warn(
+          `[Task] The first prompt was not sent (session=${session.id}, reason=${result.reason}${result.detail ? `, ${result.detail}` : ""})`
+        );
+      }
+      return result;
     }
-  })();
+  );
 
   return {
     sessionId: session.id,
@@ -334,17 +567,71 @@ export async function startTask(
 
 /** delivery の結果を、人と Claude に返す 1 文にする */
 export function describeDelivery(delivery: PromptDelivery): string {
-  if (delivery.sent) return m().serverGit.task.promptSent;
-  switch (delivery.reason) {
+  return describeFirstPrompt(
+    delivery.sent
+      ? { state: "sent" }
+      : {
+          state: "not_sent",
+          reason: delivery.reason,
+          ...(delivery.detail === undefined ? {} : { detail: delivery.detail }),
+        }
+  );
+}
+
+/** 最初の文の記録を、人と Claude に返す 1 文にする */
+export function describeFirstPrompt(record: FirstPromptRecord): string {
+  const t = m().serverGit.task;
+  if (record.state === "sent") return t.promptSent;
+  if (record.state === "pending") return t.promptPending;
+  switch (record.reason) {
     case "awaiting":
-      return m().serverGit.task.notSentAwaiting;
+      return t.notSentAwaiting;
     case "timeout":
-      return m().serverGit.task.notSentTimeout;
+      return t.notSentTimeout;
     case "unsupported":
-      return m().serverGit.task.notSentUnsupported;
+      return t.notSentUnsupported;
     case "gone":
-      return m().serverGit.task.notSentGone;
+      return t.notSentGone;
+    case "already_started":
+      return t.notSentAlreadyStarted;
+    case "interrupted":
+      return t.notSentInterrupted;
     case "error":
-      return m().serverGit.task.sendFailed(delivery.error);
+      return t.sendFailed(record.detail ?? "unknown error");
   }
+}
+
+/** task_start が親へ返す、最初の文の様子 */
+export interface FirstPromptReply {
+  firstPrompt: FirstPromptState;
+  /** firstPrompt が sent のときだけ true */
+  promptSent: boolean;
+  message: string;
+}
+
+/**
+ * delivery を budgetMs だけ待ち、親へ返す形にする。間に合わなければ pending で返し、
+ * 送信は Ark の中で続く (冒頭の「MCP の task_start は 60 秒で打ち切られる」)
+ */
+export async function replyWithin(
+  deps: Pick<TaskStartDeps, "sleep">,
+  delivery: Promise<PromptDelivery>,
+  budgetMs: number
+): Promise<FirstPromptReply> {
+  const settled = await Promise.race([
+    delivery,
+    deps.sleep(Math.max(0, budgetMs)).then(() => null),
+  ]);
+  if (!settled) {
+    return {
+      firstPrompt: "pending",
+      promptSent: false,
+      message: describeFirstPrompt({ state: "pending" }),
+    };
+  }
+  return {
+    firstPrompt: settled.sent ? "sent" : "not_sent",
+    promptSent: settled.sent,
+    message: describeDelivery(settled),
+  };
 }

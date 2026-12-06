@@ -191,6 +191,89 @@ describe("SessionDatabase", () => {
     });
   });
 
+  describe("first_prompt (task_start の最初の文の送信)", () => {
+    const base = {
+      id: "s1",
+      worktreeId: "wt-1",
+      worktreePath: "/path/to/child",
+      status: "active" as const,
+    };
+
+    it("記録の無いセッションは null", () => {
+      testDb.upsertSession(base);
+      expect(testDb.getFirstPrompt("s1")).toBeNull();
+      expect(testDb.getFirstPrompt("nowhere")).toBeNull();
+    });
+
+    it("pending から sent へ変えるのは 1 回だけ", () => {
+      testDb.upsertSession(base);
+      testDb.beginFirstPrompt("s1");
+      expect(testDb.getFirstPrompt("s1")).toEqual({ state: "pending" });
+      expect(
+        testDb.transitionFirstPrompt("s1", "pending", { state: "sent" })
+      ).toBe(true);
+      expect(
+        testDb.transitionFirstPrompt("s1", "pending", { state: "sent" })
+      ).toBe(false);
+      expect(testDb.getFirstPrompt("s1")).toEqual({ state: "sent" });
+    });
+
+    it("人が先に送って not_sent にしたら、送る権利は取れない", () => {
+      testDb.upsertSession(base);
+      testDb.beginFirstPrompt("s1");
+      expect(
+        testDb.transitionFirstPrompt("s1", "pending", {
+          state: "not_sent",
+          reason: "already_started",
+        })
+      ).toBe(true);
+      expect(
+        testDb.transitionFirstPrompt("s1", "pending", { state: "sent" })
+      ).toBe(false);
+      expect(testDb.getFirstPrompt("s1")).toEqual({
+        state: "not_sent",
+        reason: "already_started",
+      });
+    });
+
+    it("送れなかった理由と detail を読み戻せる", () => {
+      testDb.upsertSession(base);
+      testDb.beginFirstPrompt("s1");
+      testDb.transitionFirstPrompt("s1", "pending", {
+        state: "not_sent",
+        reason: "timeout",
+        detail: "last observed: bridgeStatus=READY, cliState=none",
+      });
+      expect(testDb.getFirstPrompt("s1")).toEqual({
+        state: "not_sent",
+        reason: "timeout",
+        detail: "last observed: bridgeStatus=READY, cliState=none",
+      });
+    });
+
+    it("起動時に pending だけを interrupted にする", () => {
+      testDb.upsertSession(base);
+      testDb.upsertSession({ ...base, id: "s2", worktreePath: "/p/sent" });
+      testDb.beginFirstPrompt("s1");
+      testDb.beginFirstPrompt("s2");
+      testDb.transitionFirstPrompt("s2", "pending", { state: "sent" });
+      expect(testDb.interruptPendingFirstPrompts()).toBe(1);
+      expect(testDb.getFirstPrompt("s1")).toEqual({
+        state: "not_sent",
+        reason: "interrupted",
+      });
+      expect(testDb.getFirstPrompt("s2")).toEqual({ state: "sent" });
+    });
+
+    it("同じ worktree で起動し直しても (upsert) 記録は残る", () => {
+      testDb.upsertSession(base);
+      testDb.beginFirstPrompt("s1");
+      testDb.transitionFirstPrompt("s1", "pending", { state: "sent" });
+      testDb.upsertSession({ ...base, id: "s2" });
+      expect(testDb.getFirstPrompt("s2")).toEqual({ state: "sent" });
+    });
+  });
+
   describe("upsertSession: parentWorktreePath 永続化", () => {
     it("親つきで保存すると読み戻せ、省略すれば null", () => {
       testDb.upsertSession({
