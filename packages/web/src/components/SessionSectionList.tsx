@@ -68,6 +68,11 @@ export interface SessionSectionListProps {
   sessionPrStatuses: Map<string, SessionPrStatus>;
   /** sessionId → 未完了の分岐TODOの件数。無ければエントリが無い */
   sessionTodoCounts?: Map<string, number>;
+  /**
+   * 終わったがまだ見ていないsessionId (lib/session-sections.ts)。いま見ているセッションは
+   * 呼び出し側が外して渡す (lib/attending-session.ts)
+   */
+  sessionUnseenDone?: ReadonlySet<string>;
   selectedSessionId: string | null;
   /** worktreePath → 表示名 */
   worktreeDisplayNames?: Map<string, string>;
@@ -149,6 +154,7 @@ export function SessionSectionList({
   sessionLastUpdatedAt,
   sessionPrStatuses,
   sessionTodoCounts,
+  sessionUnseenDone,
   selectedSessionId,
   worktreeDisplayNames,
   onOpenSession,
@@ -190,12 +196,16 @@ export function SessionSectionList({
   // ホームの行は一覧から外す (呼び出し側が一覧の上に固定の行で出す)
   const entries = useMemo(
     () =>
-      buildSessionEntries(groupedItems, sessionStatuses).filter(
+      buildSessionEntries(
+        groupedItems,
+        sessionStatuses,
+        sessionUnseenDone
+      ).filter(
         entry =>
           homeWorktreePath === null ||
           worktreePathOf(entry) !== homeWorktreePath
       ),
-    [groupedItems, sessionStatuses, homeWorktreePath]
+    [groupedItems, sessionStatuses, sessionUnseenDone, homeWorktreePath]
   );
   const repoSections = useMemo(
     () => groupByRepo(groupedItems, entries, repoList, repoOrder),

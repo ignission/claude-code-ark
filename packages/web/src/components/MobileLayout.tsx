@@ -160,6 +160,8 @@ interface MobileLayoutProps {
   sessionPrStatuses: Map<string, SessionPrStatus>;
   /** sessionId → 未完了の分岐TODOの件数 */
   sessionTodoCounts?: Map<string, number>;
+  /** 終わったがまだ見ていないsessionId (いま見ているものは除いたもの) */
+  sessionUnseenDone?: ReadonlySet<string>;
   /** 「TODO」モードの本文。他の worktree の見出しからセッションを開く操作を受け取る */
   renderTodoPane?: (
     session: ManagedSession,
@@ -237,6 +239,7 @@ export function MobileLayout({
   sessionLiveTails,
   sessionPlanLimits,
   sessionPrStatuses,
+  sessionUnseenDone,
   sessionTodoCounts,
   renderTodoPane,
   worktreeDisplayNames,
@@ -410,6 +413,7 @@ export function MobileLayout({
           sessionLastUpdatedAt={sessionLastUpdatedAt}
           sessionPrStatuses={sessionPrStatuses}
           sessionTodoCounts={sessionTodoCounts}
+          sessionUnseenDone={sessionUnseenDone}
           worktreeDisplayNames={worktreeDisplayNames}
           onOpenSession={handleOpenSession}
           onStartSession={onStartSession}

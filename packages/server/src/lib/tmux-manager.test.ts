@@ -121,6 +121,9 @@ describe("TmuxManager.createSession", () => {
       "CLAUDE_CODE_NO_FLICKER=1",
       "-e",
       "NODE_ENV=",
+      // claude の hook が状態をこのセッションのものとして報告するための印
+      "-e",
+      "ARK_SESSION_ID=testid01",
     ]);
 
     // send-keysにclaudeが渡される。tmux サーバー env からの

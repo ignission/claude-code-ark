@@ -130,12 +130,24 @@ import {
   listTranscriptPathsForWorktree,
   normalizeRequestedFilePath,
 } from "./lib/session-file-download.js";
+import {
+  parseSessionHookPayload,
+  resolveHookSessionId,
+  SESSION_HOOK_PATH,
+  SESSION_HOOK_QUERY,
+  sessionHookStatusStore,
+} from "./lib/session-hook-status.js";
 import { sessionOrchestrator } from "./lib/session-orchestrator.js";
 import {
   handleSessionRest,
   type SessionRestDeps,
   wakeRestedSessions,
 } from "./lib/session-rest.js";
+import {
+  handleSessionSeen,
+  resolveUnseenDone,
+  type SessionUnseenDoneDeps,
+} from "./lib/session-unseen-done.js";
 import { listSlashCommands } from "./lib/slash-command-scanner.js";
 import { SPA_FALLBACK_ROUTE_PATTERN } from "./lib/spa-fallback.js";
 import {
@@ -434,6 +446,16 @@ export async function startServer(
   );
   planLimitsCollector.start();
 
+  const sessionHasConversationSince = (sessionId: string, since: number) => {
+    const worktreePath = sessionOrchestrator.getSessionWorktreePath(sessionId);
+    if (!worktreePath) return false;
+    return hasConversationSince(
+      worktreePath,
+      sessionOrchestrator.getSessionConfigDir(sessionId),
+      since
+    );
+  };
+
   // 手動の休止 (lib/session-rest.ts)。セッションの組み立ては orchestrator に任せる
   const sessionRestDeps: SessionRestDeps = {
     getRestedSessions: () => db.getRestedSessions(),
@@ -442,17 +464,16 @@ export async function startServer(
     updateRestedAt: (sessionId, restedAt) =>
       db.updateSessionRestedAt(sessionId, restedAt),
     getSession: sessionId => sessionOrchestrator.getSession(sessionId),
-    hasConversationSince: (sessionId, since) => {
-      const worktreePath =
-        sessionOrchestrator.getSessionWorktreePath(sessionId);
-      if (!worktreePath) return false;
-      return hasConversationSince(
-        worktreePath,
-        sessionOrchestrator.getSessionConfigDir(sessionId),
-        since
-      );
-    },
+    hasConversationSince: sessionHasConversationSince,
     emitUpdated: session => io.emit("session:updated", session),
+  };
+
+  // 終わったが、まだ見ていない (lib/session-unseen-done.ts)
+  const sessionUnseenDoneDeps: SessionUnseenDoneDeps = {
+    getSeenAts: () => db.getSessionSeenAts(),
+    updateSeenAt: (sessionId, seenAt) =>
+      db.updateSessionSeenAt(sessionId, seenAt),
+    hasConversationSince: sessionHasConversationSince,
   };
 
   const withPrStatus = (
@@ -468,10 +489,20 @@ export async function startServer(
         getErrorMessage(err)
       );
     }
+    let unseenDone = new Map<string, boolean>();
+    try {
+      unseenDone = resolveUnseenDone(previews, sessionUnseenDoneDeps);
+    } catch (err) {
+      console.error(
+        "[Seen] Failed to resolve unseen sessions:",
+        getErrorMessage(err)
+      );
+    }
     return previews.map(preview => ({
       ...preview,
       prStatus: prStatusCollector?.get(preview.sessionId) ?? null,
       planLimits: planLimitsCollector.get(configDirOf(preview.sessionId)),
+      unseenDone: unseenDone.get(preview.sessionId) ?? false,
     }));
   };
 
@@ -511,6 +542,42 @@ export async function startServer(
       "Quick Tunnel mode enabled - using temporary *.trycloudflare.com URL with token authentication"
     );
   }
+
+  // ===== セッションの状態の hook 受け口 (session-hook-status.ts) =====
+  // 全体の JSON parser (10kb) より前に置く。Stop の last_assistant_message や
+  // PreToolUse の tool_input (Write の本文) は 10kb を超えることがあり、超えると
+  // 413 で黙って落ちる (hook 側は || true で失敗を捨てる)。token を確かめてから読む
+  app.post(
+    SESSION_HOOK_PATH,
+    (req, res, next) => {
+      if (!auqHookBridge.verifyToken(req.headers[AUQ_TOKEN_HEADER])) {
+        res.status(403).json({ error: "forbidden" });
+        return;
+      }
+      next();
+    },
+    express.json({ limit: "2mb" }),
+    (req, res) => {
+      const event = parseSessionHookPayload(req.body);
+      if (!event) {
+        res.status(400).json({ error: "bad request" });
+        return;
+      }
+      const sessionId = resolveHookSessionId(
+        req.query[SESSION_HOOK_QUERY],
+        event.cwd,
+        {
+          hasSession: id =>
+            sessionOrchestrator.getSessionWorktreePath(id) !== null,
+          sessionIdByWorktree: cwd =>
+            sessionOrchestrator.getSessionByWorktree(cwd)?.id ?? null,
+        }
+      );
+      // Ark 管理外の claude (手で起動したもの等) からの hook は無視する
+      if (sessionId) sessionHookStatusStore.apply(sessionId, event);
+      res.status(204).end();
+    }
+  );
 
   // JSON body parser（Settings API用）
   app.use(express.json({ limit: "10kb" }));
@@ -3029,6 +3096,14 @@ export async function startServer(
         handleSessionRest(data, sessionRestDeps);
       } catch (err) {
         console.error("[Rest] Failed to update rest:", getErrorMessage(err));
+      }
+    });
+
+    socket.on("session:seen", (data: unknown) => {
+      try {
+        handleSessionSeen(data, sessionUnseenDoneDeps);
+      } catch (err) {
+        console.error("[Seen] Failed to record seen:", getErrorMessage(err));
       }
     });
 

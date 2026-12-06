@@ -220,6 +220,13 @@ interface UseSocketReturn {
   restartSession: (sessionId: string) => void;
   /** 手動で休止にする / 休止から戻す */
   setSessionRested: (sessionId: string, rested: boolean) => void;
+  /**
+   * 終わったが、まだ見ていないsessionId (serverのsession-unseen-done.ts)。
+   * session:previewsから毎回置き換える
+   */
+  sessionUnseenDone: ReadonlySet<string>;
+  /** 人がセッションを見たことをサーバーへ送る (lib/attending-session.ts) */
+  markSessionSeen: (sessionId: string) => void;
 
   // リモート画面
   screens: Screen[];
@@ -354,6 +361,10 @@ export function useSocket(options: UseSocketOptions = {}): UseSocketReturn {
     Map<string, string>
   >(new Map());
   // 作業中の画面末尾 (会話ビューで動きを見せる)。作業中でないセッションは undefined になる
+  // 終わったがまだ見ていないセッション (一覧の印)。周回ごとに置き換える
+  const [sessionUnseenDone, setSessionUnseenDone] = useState<
+    ReadonlySet<string>
+  >(new Set());
   const [sessionLiveTails, setSessionLiveTails] = useState<Map<string, string>>(
     new Map()
   );
@@ -861,6 +872,16 @@ export function useSocket(options: UseSocketOptions = {}): UseSocketReturn {
         }
         return next;
       });
+      setSessionUnseenDone(prev => {
+        const next = new Set(
+          previews.filter(p => p.unseenDone).map(p => p.sessionId)
+        );
+        // 中身が同じなら前のSetを返し、一覧を描き直させない
+        if (next.size === prev.size && [...next].every(id => prev.has(id))) {
+          return prev;
+        }
+        return next;
+      });
       setSessionPrStatuses(prev => mergePrStatuses(prev, previews));
       setSessionPlanLimits(prev => mergePlanLimits(prev, previews));
     });
@@ -1324,6 +1345,13 @@ export function useSocket(options: UseSocketOptions = {}): UseSocketReturn {
     socketRef.current?.emit("session:restart", { sessionId });
   }, []);
 
+  const markSessionSeen = useCallback((sessionId: string) => {
+    // 切断中に送るとSocket.IOが溜めて再接続後に送り、誰も見ていない印まで消す
+    const socket = socketRef.current;
+    if (!socket?.connected) return;
+    socket.emit("session:seen", { sessionId });
+  }, []);
+
   const setSessionRested = useCallback((sessionId: string, rested: boolean) => {
     // 切断中に送ると Socket.IO が溜めて再接続後に送り、その間の別の端末での操作を上書きする。
     // 送らなければ一覧は動かず、休止にできなかったことが見て分かる
@@ -1424,6 +1452,8 @@ export function useSocket(options: UseSocketOptions = {}): UseSocketReturn {
     setWorktreeDisplayName,
     restartSession,
     setSessionRested,
+    sessionUnseenDone,
+    markSessionSeen,
     // リモート画面
     screens,
     screensLoaded,

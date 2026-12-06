@@ -109,6 +109,8 @@ interface SessionRow {
   parent_repo_path: string | null;
   /** 手動で休止にした時刻 (epochミリ秒)。休止にしていなければ null */
   rested_at: number | null;
+  /** 人が最後にこのセッションを見た時刻 (epochミリ秒)。session-unseen-done.ts */
+  seen_at: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -346,6 +348,18 @@ export class SessionDatabase {
         throw e;
       }
     }
+    // マイグレーション: sessionsテーブルにseen_at列を追加 (session-unseen-done.ts)。
+    // 列を足したときだけ既存の行を「いま見た」にする。入れないと、既に終わっている
+    // セッションがデプロイ直後に一斉に「まだ見ていない」になる
+    try {
+      this.db.exec("ALTER TABLE sessions ADD COLUMN seen_at INTEGER");
+      this.db.prepare("UPDATE sessions SET seen_at = ?").run(Date.now());
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (!msg.includes("duplicate column name")) {
+        throw e;
+      }
+    }
     // 旧 root の保存値は実ファイルの移行を保証できず stale tab を作るため、
     // prefix rewrite せず無効化する。同じ UPDATE の再実行は結果を変えない。
     this.db
@@ -503,8 +517,8 @@ export class SessionDatabase {
   upsertSession(session: CreateSessionInput): void {
     const now = new Date().toISOString();
     const stmt = this.db.prepare(`
-      INSERT INTO sessions (id, worktree_id, worktree_path, repo_path, status, board_mcp_config_path, parent_worktree_path, parent_repo_path, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO sessions (id, worktree_id, worktree_path, repo_path, status, board_mcp_config_path, parent_worktree_path, parent_repo_path, seen_at, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(worktree_path) DO UPDATE SET
         id = excluded.id,
         worktree_id = excluded.worktree_id,
@@ -516,6 +530,8 @@ export class SessionDatabase {
         parent_repo_path = COALESCE(excluded.parent_repo_path, parent_repo_path),
         -- Starting or restarting a session is an act of attention, so it clears a manual rest
         rested_at = NULL,
+        -- Starting a session over an old transcript must not mark it as finished-but-unseen
+        seen_at = excluded.seen_at,
         -- resume_attempt_id is left as is: a resume attempt must outlive the upsert that follows the launch (session-resume.ts)
         updated_at = excluded.updated_at
     `);
@@ -528,6 +544,7 @@ export class SessionDatabase {
       session.boardMcpConfigPath ?? null,
       session.parentWorktreePath ?? null,
       session.parentRepoPath ?? null,
+      Date.now(),
       now,
       now
     );
@@ -607,7 +624,7 @@ export class SessionDatabase {
   /**
    * 手動の休止の時刻を付ける (restedAt) か外す (null)。
    *
-   * @returns 行があって更新したら true
+   * @returns 行があって更新したらtrue
    */
   updateSessionRestedAt(sessionId: string, restedAt: number | null): boolean {
     const now = new Date().toISOString();
@@ -662,6 +679,27 @@ export class SessionDatabase {
       "UPDATE sessions SET resume_attempt_id = NULL, updated_at = ? WHERE worktree_path = ? AND resume_attempt_id = ?"
     );
     return stmt.run(now, worktreePath, claudeSessionId).changes > 0;
+  }
+
+  /**
+   * 人がセッションを見た時刻を記録する (session-unseen-done.ts)。
+   *
+   * @returns 行があって更新したらtrue
+   */
+  updateSessionSeenAt(sessionId: string, seenAt: number): boolean {
+    const now = new Date().toISOString();
+    const stmt = this.db.prepare(
+      "UPDATE sessions SET seen_at = ?, updated_at = ? WHERE id = ?"
+    );
+    return stmt.run(seenAt, now, sessionId).changes > 0;
+  }
+
+  /** セッションのid → 人が最後に見た時刻。記録の無い行は含めない */
+  getSessionSeenAts(): Map<string, number> {
+    const rows = this.db
+      .prepare("SELECT id, seen_at FROM sessions WHERE seen_at IS NOT NULL")
+      .all() as Array<{ id: string; seen_at: number }>;
+    return new Map(rows.map(row => [row.id, row.seen_at]));
   }
 
   /** 手動で休止にしているセッションの id → 休止にした時刻 */

@@ -13,7 +13,7 @@ Arkは、ローカルで動く複数のClaude Codeセッションを管理する
 | `git-tab.md` | Gitタブの範囲 (ブランチとリモートの操作まで。作業ツリーは書き換えない) |
 | `remote-access.md` | 単一ユーザーの前提 (セッション単位の権限は持たない) |
 
-次の機能の決まりは、該当コードのコメント (多くは冒頭) にある: 端末と会話の画面 (`SplitViewPane.tsx` / `FloatingTerminal.tsx` / `ttyd-reconnect.ts`)、AskUserQuestion (`auq-hook-bridge.ts` / `ask-user-question-state.ts` / `useOpenTerminalOnAuq.ts`)、セッションボード (`diagram-file.ts` / `diagram-image-layer.ts` / `diagram-sketch-layer.ts` / `board-session-start-hook.ts` / `DiagramPane.tsx` / `DiagramSwitcher.tsx`)、ファイルペイン (`file-manager.ts` の `writeFile` / `FileEditor.tsx` / `file-editor-state.ts` / `useFileTabs.ts`)、tmux読み取りの結果型 (`tmux-read-result.ts`)、リモート画面 (`screen-bridge.ts` / `ScreenPane.tsx`)、音声モード (`voice-turn-signals.ts` / `voice-mode-machine.ts` / `browser-speech.ts`)、分岐TODO (`chat-quick-actions.ts` / `todo-handlers.ts` / `TodoPane.tsx`)、次の一手 (`next-actions.ts` / `board-session-start-hook.ts`)、新しいタスク (`task-start.ts` / `NewTaskDialog.tsx` / `session-sections.ts`)、手動の休止 (`session-rest.ts` / `transcript-conversation-since.ts`)、tmuxが消えたセッションの再開 (`session-resume.ts`)、リポジトリメンション (`repo-mention.ts`)。
+次の機能の決まりは、該当コードのコメント (多くは冒頭) にある: 端末と会話の画面 (`SplitViewPane.tsx` / `FloatingTerminal.tsx` / `ttyd-reconnect.ts`)、AskUserQuestion (`auq-hook-bridge.ts` / `ask-user-question-state.ts` / `useOpenTerminalOnAuq.ts`)、セッションボード (`diagram-file.ts` / `diagram-image-layer.ts` / `diagram-sketch-layer.ts` / `board-session-start-hook.ts` / `DiagramPane.tsx` / `DiagramSwitcher.tsx`)、ファイルペイン (`file-manager.ts` の `writeFile` / `FileEditor.tsx` / `file-editor-state.ts` / `useFileTabs.ts`)、tmux読み取りの結果型 (`tmux-read-result.ts`)、リモート画面 (`screen-bridge.ts` / `ScreenPane.tsx`)、音声モード (`voice-turn-signals.ts` / `voice-mode-machine.ts` / `browser-speech.ts`)、分岐TODO (`chat-quick-actions.ts` / `todo-handlers.ts` / `TodoPane.tsx`)、次の一手 (`next-actions.ts` / `board-session-start-hook.ts`)、新しいタスク (`task-start.ts` / `NewTaskDialog.tsx` / `session-sections.ts`)、手動の休止 (`session-rest.ts` / `transcript-conversation-since.ts`)、終わったがまだ見ていない印 (`session-unseen-done.ts` / `attending-session.ts`)、セッションの状態 (`session-hook-status.ts` / `bridge-collector.ts`)、tmuxが消えたセッションの再開 (`session-resume.ts`)、リポジトリメンション (`repo-mention.ts`)。
 
 ## アーキテクチャ
 
@@ -34,9 +34,11 @@ Arkは、ローカルで動く複数のClaude Codeセッションを管理する
 
 会話の内容は100% JSONLのtranscriptから取る。**画面テキストから内容をパースすることは全面禁止** (過去2回の挑戦を断念した原因)。
 
+セッションの状態 (作業中 / 許可や質問の待ち / 終わった) の正本は、Claude Codeのhookが報告するもの (`session-hook-status.ts`)。
+
 `tmux capture-pane` を使ってよいのは次の2つだけ。
 
-- busy / AWAITINGの有無の判定 (`session:previews` の `bridgeStatus`)
+- busy / AWAITINGの有無の判定 (`session:previews` の `bridgeStatus`)。hookがまだ来ていないか、CLIの状態ファイルがhookの主張を崩したときの予備
 - 画面のverbatim表示。会話ビューに常に出す画面末尾 (`session:previews` の `liveTail`)。解釈しないスクリーンショットのような添付で、`screen-tail.ts` が扱う。末尾の入力欄の枠から下だけは、行の形で見分けて落とす (例外はこの1つで、同じファイルに決まりがある)
 
 ### セッションの永続化
