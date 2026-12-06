@@ -127,6 +127,70 @@ describe("SessionDatabase", () => {
   // sessions.parent_worktree_path (task_start で起こした子の親)
   // ============================================================
 
+  describe("resume_attempt_id (会話を戻すのを 1 回だけにする記録)", () => {
+    const WT = "/path/to/wt";
+    const ID = "0b5c3f2e-8d1a-4c7b-9e6f-123456789abc";
+    const base = {
+      id: "s1",
+      worktreeId: "wt-1",
+      worktreePath: WT,
+      status: "active" as const,
+    };
+
+    it("記録し、読み、同じ ID のときだけ消せる", () => {
+      testDb.upsertSession(base);
+      expect(testDb.getResumeAttemptId(WT)).toBeNull();
+      expect(testDb.setResumeAttemptId(WT, ID)).toBe(true);
+      expect(testDb.getResumeAttemptId(WT)).toBe(ID);
+      expect(testDb.clearResumeAttemptIfMatches(WT, "other")).toBe(false);
+      expect(testDb.getResumeAttemptId(WT)).toBe(ID);
+      expect(testDb.clearResumeAttemptIfMatches(WT, ID)).toBe(true);
+      expect(testDb.getResumeAttemptId(WT)).toBeNull();
+    });
+
+    it("起動のあとの upsert (tmux の id が替わる) でも記録は残る", () => {
+      testDb.upsertSession(base);
+      testDb.setResumeAttemptId(WT, ID);
+      testDb.upsertSession({ ...base, id: "s2" });
+      expect(testDb.getSession("s2")).not.toBeNull();
+      expect(testDb.getResumeAttemptId(WT)).toBe(ID);
+    });
+
+    it("試行で起動した tmux の ID は、同じ試行のときだけ記録し、消すときに一緒に消える", () => {
+      testDb.upsertSession(base);
+      testDb.setResumeAttemptId(WT, ID);
+      expect(testDb.getResumeAttempt(WT)).toEqual({
+        claudeSessionId: ID,
+        tmuxSessionId: null,
+      });
+      expect(testDb.setResumeAttemptTmuxId(WT, "other", "t1")).toBe(false);
+      expect(testDb.setResumeAttemptTmuxId(WT, ID, "t1")).toBe(true);
+      expect(testDb.getResumeAttempt(WT)).toEqual({
+        claudeSessionId: ID,
+        tmuxSessionId: "t1",
+      });
+      testDb.clearResumeAttemptIfMatches(WT, ID);
+      expect(testDb.getResumeAttempt(WT)).toBeNull();
+    });
+
+    it("再起動 (replaceSession) では試行の記録を引き継ぎ、tmux の ID は引き継がない", () => {
+      testDb.upsertSession(base);
+      testDb.setResumeAttemptId(WT, ID);
+      testDb.setResumeAttemptTmuxId(WT, ID, "s1");
+      testDb.replaceSession("s1", { ...base, id: "s2" });
+      expect(testDb.getSession("s1")).toBeNull();
+      expect(testDb.getResumeAttempt(WT)).toEqual({
+        claudeSessionId: ID,
+        tmuxSessionId: null,
+      });
+    });
+
+    it("行の無い worktree には記録できない", () => {
+      expect(testDb.setResumeAttemptId("/nowhere", ID)).toBe(false);
+      expect(testDb.getResumeAttemptId("/nowhere")).toBeNull();
+    });
+  });
+
   describe("upsertSession: parentWorktreePath 永続化", () => {
     it("親つきで保存すると読み戻せ、省略すれば null", () => {
       testDb.upsertSession({

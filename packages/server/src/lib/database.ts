@@ -338,6 +338,18 @@ export class SessionDatabase {
         throw e;
       }
     }
+    // マイグレーション: sessionsテーブルにresume_attempt_id / resume_attempt_tmux_id列を追加
+    // (tmux が消えた会話を戻すのを 1 回だけにするため。session-resume.ts)
+    for (const column of ["resume_attempt_id", "resume_attempt_tmux_id"]) {
+      try {
+        this.db.exec(`ALTER TABLE sessions ADD COLUMN ${column} TEXT`);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (!msg.includes("duplicate column name")) {
+          throw e;
+        }
+      }
+    }
     // マイグレーション: sessionsテーブルにseen_at列を追加 (session-unseen-done.ts)。
     // 列を足したときだけ既存の行を「いま見た」にする。入れないと、既に終わっている
     // セッションがデプロイ直後に一斉に「まだ見ていない」になる
@@ -522,6 +534,7 @@ export class SessionDatabase {
         rested_at = NULL,
         -- Starting a session over an old transcript must not mark it as finished-but-unseen
         seen_at = excluded.seen_at,
+        -- resume_attempt_id / resume_attempt_tmux_id are left as is: a resume attempt must outlive the upsert that follows the launch (session-resume.ts)
         updated_at = excluded.updated_at
     `);
     stmt.run(
@@ -636,6 +649,80 @@ export class SessionDatabase {
   }
 
   /**
+   * tmux が消えた会話を戻そうとして、まだ成否を確かめていない claude のセッション ID。
+   * 1 回だけ試すための記録 (session-resume.ts)。worktree の行が無いか、記録が無ければ null
+   */
+  getResumeAttemptId(worktreePath: string): string | null {
+    return this.getResumeAttempt(worktreePath)?.claudeSessionId ?? null;
+  }
+
+  /**
+   * まだ成否を確かめていない再開の試行と、その試行で起動した tmux の ID
+   * (起動前に失敗した・記録する前に止まったなら null)
+   */
+  getResumeAttempt(
+    worktreePath: string
+  ): { claudeSessionId: string; tmuxSessionId: string | null } | null {
+    const row = this.db
+      .prepare(
+        "SELECT resume_attempt_id, resume_attempt_tmux_id FROM sessions WHERE worktree_path = ?"
+      )
+      .get(worktreePath) as
+      | {
+          resume_attempt_id: string | null;
+          resume_attempt_tmux_id: string | null;
+        }
+      | undefined;
+    if (!row?.resume_attempt_id) return null;
+    return {
+      claudeSessionId: row.resume_attempt_id,
+      tmuxSessionId: row.resume_attempt_tmux_id,
+    };
+  }
+
+  /** 会話を戻す前に、試す claude のセッション ID を記録する。行があって更新したら true */
+  setResumeAttemptId(worktreePath: string, claudeSessionId: string): boolean {
+    const now = new Date().toISOString();
+    const stmt = this.db.prepare(
+      "UPDATE sessions SET resume_attempt_id = ?, resume_attempt_tmux_id = NULL, updated_at = ? WHERE worktree_path = ?"
+    );
+    return stmt.run(claudeSessionId, now, worktreePath).changes > 0;
+  }
+
+  /**
+   * 試行で起動した tmux の ID を記録する。サーバーを起動し直したときに確かめ直すのは、
+   * この tmux だけにする (同じ worktree で後から新しく起動した claude を、再開の成功と取り違えない)
+   */
+  setResumeAttemptTmuxId(
+    worktreePath: string,
+    claudeSessionId: string,
+    tmuxSessionId: string
+  ): boolean {
+    const now = new Date().toISOString();
+    const stmt = this.db.prepare(
+      "UPDATE sessions SET resume_attempt_tmux_id = ?, updated_at = ? WHERE worktree_path = ? AND resume_attempt_id = ?"
+    );
+    return (
+      stmt.run(tmuxSessionId, now, worktreePath, claudeSessionId).changes > 0
+    );
+  }
+
+  /**
+   * 戻せたと確かめたら記録を消す。確かめるまでの間に別の ID を試し直していたら、
+   * その記録は消さない (比較と更新を単一 SQL にする)
+   */
+  clearResumeAttemptIfMatches(
+    worktreePath: string,
+    claudeSessionId: string
+  ): boolean {
+    const now = new Date().toISOString();
+    const stmt = this.db.prepare(
+      "UPDATE sessions SET resume_attempt_id = NULL, resume_attempt_tmux_id = NULL, updated_at = ? WHERE worktree_path = ? AND resume_attempt_id = ?"
+    );
+    return stmt.run(now, worktreePath, claudeSessionId).changes > 0;
+  }
+
+  /**
    * 人がセッションを見た時刻を記録する (session-unseen-done.ts)。
    *
    * @returns 行があって更新したらtrue
@@ -697,11 +784,19 @@ export class SessionDatabase {
    * 違反になる。delete → insert の順で行うが、片方だけ成功すると整合性が
    * 壊れるためトランザクションで括る。失敗時は自動ROLLBACKされ、呼び出し
    * 側は旧行が無傷で残ったまま例外を受け取れる。
+   *
+   * 再開の試行の記録 (resume_attempt_id) は引き継ぐ。再起動した claude がプロンプトを
+   * 受ける前に tmux が消えると、現行の JSONL は試した会話のままなので、消すと再び試してしまう。
+   * tmux の ID は引き継がない (再起動した claude は試行で起動したものではない)
    */
   replaceSession(oldId: string, newSession: CreateSessionInput): void {
     const txn = this.db.transaction((oid: string, ns: CreateSessionInput) => {
+      const attempt = this.getResumeAttempt(ns.worktreePath);
       this.deleteSession(oid);
       this.upsertSession(ns);
+      if (attempt) {
+        this.setResumeAttemptId(ns.worktreePath, attempt.claudeSessionId);
+      }
     });
     txn(oldId, newSession);
   }

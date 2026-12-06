@@ -29,7 +29,7 @@ vi.mock("./system.js", () => ({
 import { execSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { resolveClaudePath } from "./system.js";
-import { TmuxManager } from "./tmux-manager.js";
+import { buildClaudeLaunchCommand, TmuxManager } from "./tmux-manager.js";
 
 const mockedSpawnSync = vi.mocked(spawnSync);
 const mockedExecSync = vi.mocked(execSync);
@@ -341,6 +341,52 @@ describe("TmuxManager.createSession", () => {
  * sendKeys は Esc 後の重複送信を防ぐため、リテラル送信前に C-u
  * (kill-line) を送って tmux pane の入力欄をクリアする必要がある。
  */
+describe("buildClaudeLaunchCommand (会話を戻すときも同じ組み立てを通す)", () => {
+  const RESUME_ID = "0b5c3f2e-8d1a-4c7b-9e6f-123456789abc";
+  const base = {
+    claudeBinary: "/opt/claude bin/claude",
+    skipPermissions: true,
+    settingsPath: "/tmp/ark-hooks.json",
+    mcpConfigPath: "/tmp/ark-board-mcp/cfg.json",
+  };
+
+  it("resume でも、新しく起動するときと同じオプションを付け、末尾に --resume を足す", () => {
+    const fresh = buildClaudeLaunchCommand(base);
+    const resumed = buildClaudeLaunchCommand({
+      ...base,
+      resumeSessionId: RESUME_ID,
+    });
+    expect(fresh).toBe(
+      "unset CLAUDE_CONFIG_DIR; '/opt/claude bin/claude' --dangerously-skip-permissions --settings '/tmp/ark-hooks.json' --mcp-config '/tmp/ark-board-mcp/cfg.json'"
+    );
+    expect(resumed).toBe(`${fresh} --resume '${RESUME_ID}'`);
+  });
+
+  it("UUID の形でない ID はシェルへ渡さず throw する", () => {
+    expect(() =>
+      buildClaudeLaunchCommand({ ...base, resumeSessionId: "x'; rm -rf ~" })
+    ).toThrow(/Invalid claude session id/);
+  });
+
+  it("createSession に resumeSessionId を渡すと send-keys のコマンドに --resume が付く", async () => {
+    mockedSpawnSync.mockReset();
+    mockedExecSync.mockReset();
+    mockedExecSync.mockReturnValue(Buffer.from(""));
+    mockedSpawnSync.mockReturnValue(successResult as never);
+    const manager = new TmuxManager();
+    await manager.createSession("/path/to/worktree", {
+      resumeSessionId: RESUME_ID,
+    });
+    expect(findCommandSendKeysArgs()).toEqual([
+      "send-keys",
+      "-t",
+      "ark-testid01",
+      `unset CLAUDE_CONFIG_DIR; claude --resume '${RESUME_ID}'`,
+      "Enter",
+    ]);
+  });
+});
+
 describe("TmuxManager - 入力系メソッド", () => {
   let manager: TmuxManager;
   let sessionId: string;

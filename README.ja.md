@@ -49,7 +49,7 @@ Claude Codeにログイン済みである必要があります。その機械で
 
 ### 動いているのは本物のClaude Code
 
-Arkはエージェントを作り直していません。各セッションは、detachedなtmuxセッションの中の対話版 `claude` CLIで、画面は [ttyd](https://github.com/tsl0922/ttyd) を通して見せています。会話の表示は、Claude自身が書くtranscriptのファイルから描きます。Arkのサーバーを再起動してもセッションは動き続け、起動し直したArkがつなぎ直します。
+Arkはエージェントを作り直していません。各セッションは、detachedなtmuxセッションの中の対話版 `claude` CLIで、画面は [ttyd](https://github.com/tsl0922/ttyd) を通して見せています。会話の表示は、Claude自身が書くtranscriptのファイルから描きます。Arkのサーバーを再起動してもセッションは動き続け、起動し直したArkがつなぎ直します。OSのリブートでtmuxごと消えたセッションは、一覧の行を押すと同じ会話から再開します (`claude --resume`)。
 
 ### 長い説明は、会話ではなくボードに出る
 
