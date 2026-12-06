@@ -104,6 +104,9 @@ export interface HookStatusContext {
  *    受けたあとに残る古い busy では格上げしない
  *
  * STOP と画面の取得失敗 (ERR) は呼び出し側で先に決める。
+ *
+ * hookAdopted は、この判定で hook の記録を採ったか。hook の記録は否定されても消えずに
+ * 残るので、記録の他の欄 (Stop の時刻など) を使う側は、この周回で採ったかを見る
  */
 function decideSessionStatus(
   screen: BridgeSessionStatus,
@@ -111,7 +114,7 @@ function decideSessionStatus(
   cliState: CliSessionState | null,
   readTranscript: () => TranscriptConversationState,
   hook: HookStatusContext | null
-): BridgeSessionStatus {
+): { status: BridgeSessionStatus; hookAdopted: boolean } {
   const hookStatus = hook
     ? resolveHookStatus({
         entry: hook.entry,
@@ -129,7 +132,10 @@ function decideSessionStatus(
   const mergeState = hook
     ? cliStateForMerge(hookStatus, hook.entry, hook.cliRecord)
     : cliState;
-  return mergeCliSessionState(status, mergeState);
+  return {
+    status: mergeCliSessionState(status, mergeState),
+    hookAdopted: hookStatus !== null,
+  };
 }
 
 /** collector の経路で使う hook の判定材料 */
@@ -199,7 +205,7 @@ export function collectBridgeSessions(): BridgeSession[] {
             cliRecord?.sessionId ?? null
           ),
         hookContextFor(ms.id, cliRecord)
-      );
+      ).status;
     }
     result.push({
       id: ms.id,
@@ -241,7 +247,7 @@ export function collectBridgeSessions(): BridgeSession[] {
  * 画面だけで決まる。
  *
  * hook は hook の記録と状態ファイル (decideSessionStatus 参照)。渡されなければ
- * hook を使わない。STOP のセッションでは使わない。
+ * hook を使わない。STOP のセッションでは使わない。hookAdopted は decideSessionStatus 参照。
  */
 export function analyzeBridgeStatus(
   raw: string,
@@ -249,19 +255,19 @@ export function analyzeBridgeStatus(
   cliState: CliSessionState | null = null,
   readTranscript: () => TranscriptConversationState = () => "unknown",
   hook: HookStatusContext | null = null
-): { status: BridgeSessionStatus; previewText: string } {
+): { status: BridgeSessionStatus; previewText: string; hookAdopted: boolean } {
   const analysis = analyzePane(raw);
   const previewText = extractPreviewText(raw, 12);
-  const status = sessionStopped
-    ? "STOP"
-    : decideSessionStatus(
-        analysis.status,
-        previewText,
-        cliState,
-        readTranscript,
-        hook
-      );
-  return { status, previewText };
+  if (sessionStopped)
+    return { status: "STOP", previewText, hookAdopted: false };
+  const decided = decideSessionStatus(
+    analysis.status,
+    previewText,
+    cliState,
+    readTranscript,
+    hook
+  );
+  return { ...decided, previewText };
 }
 
 /**
@@ -332,7 +338,7 @@ export function collectGridSnapshots(maxLines = 12): SessionGridSnapshot[] {
             cliRecord?.sessionId ?? null
           ),
         hookContextFor(ms.id, cliRecord)
-      );
+      ).status;
     }
     result.push({
       sessionId: ms.id,

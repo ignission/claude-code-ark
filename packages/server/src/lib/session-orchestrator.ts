@@ -37,6 +37,10 @@ import {
   isClaudeStillRunning,
   RESUME_CONFIRM_DELAY_MS,
 } from "./session-resume.js";
+import {
+  type HookStopRecord,
+  hookStopRecordOf,
+} from "./session-unseen-done.js";
 import { type TmuxSession, tmuxManager } from "./tmux-manager.js";
 import {
   describeTmuxReadFailure,
@@ -1166,6 +1170,7 @@ export class SessionOrchestrator extends EventEmitter {
     liveTail?: string;
     lastUpdatedAt: number | null;
     timestamp: number;
+    hookStop: HookStopRecord | null;
   }> {
     const allSessions = tmuxManager.getAllSessions();
     // 停止・再起動で消えたセッションの hook の記録を捨てる
@@ -1179,6 +1184,7 @@ export class SessionOrchestrator extends EventEmitter {
       liveTail?: string;
       lastUpdatedAt: number | null;
       timestamp: number;
+      hookStop: HookStopRecord | null;
     }> = [];
 
     for (const session of allSessions) {
@@ -1207,7 +1213,8 @@ export class SessionOrchestrator extends EventEmitter {
       //
       // 状態の正本は Claude Code の hook (session-hook-status.ts)。画面の判定は、
       // hook がまだ来ていないか、状態ファイルが hook の主張を崩したときの予備
-      const { status: bridgeStatus } = analyzeBridgeStatus(
+      const hookEntry = sessionHookStatusStore.get(session.id);
+      const { status: bridgeStatus, hookAdopted } = analyzeBridgeStatus(
         raw,
         session.status === "stopped",
         cliRecord?.state ?? null,
@@ -1218,12 +1225,15 @@ export class SessionOrchestrator extends EventEmitter {
             cliRecord?.sessionId ?? null
           ),
         {
-          entry: sessionHookStatusStore.get(session.id),
+          entry: hookEntry,
           cliRecord,
           cliSupported: process.platform === "linux",
           now: Date.now(),
         }
       );
+      // 「終わったが、まだ見ていない」に渡す Stop の記録 (session-unseen-done.ts)。
+      // この周回で hook の記録を採ったときだけ渡す
+      const hookStop = hookAdopted ? hookStopRecordOf(hookEntry) : null;
       const allLines = stripAnsi(raw)
         .split("\n")
         .map(line => line.trim())
@@ -1412,6 +1422,7 @@ export class SessionOrchestrator extends EventEmitter {
         liveTail,
         lastUpdatedAt,
         timestamp: Date.now(),
+        hookStop,
       });
     }
 

@@ -7,25 +7,48 @@
  *
  * ## 「終わった」の決め方
  *
- * 作業中 (TOOL / THINK) からIDLEに移ったことを、遷移を見張って記録するのではなく、
- * 読むたびに状態から求める:
+ * 遷移を見張って記録するのではなく、読むたびに求める。判定はここ (isUnseenDone) 1か所に寄せる。
  *
- *   いまの状態がIDLEかERRで、かつ人が最後に見た時刻 (seen_at) より後に会話の
- *   レコードがJSONL transcriptにある
+ * 1. いまの状態がIDLEかERRでなければ付けない
+ * 2. Claude CodeのStop hookの記録があり、Stop (StopFailure) を受けた時刻が人が最後に見た時刻
+ *    (seen_at) より後なら付ける。transcriptは読まない
+ * 3. それ以外は会話の記録で決める: seen_atより後に会話のレコードがJSONL transcriptにあれば付ける
+ *
+ * Stopがseen_at以前でも、2で「付けない」と決めずに3へ進む。Stopより後に会話のレコードが
+ * あるのは、hookを経ずに次のターンが始まったときだけだから。通常のターンでは、最後の
+ * assistantのレコードを書いてからStop hookが走り、そのあとはsystemのレコード
+ * (stop_hook_summary / turn_duration) しか書かれない (実データ)。hookのPOSTは `|| true` で
+ * 失敗を握りつぶすので、UserPromptSubmitを落として始まったターンを道具の前にEscで止めると、
+ * 次のhookが1件も来ないまま古いStopが残る。2で打ち切ると、この新しい会話を見落とす。
+ *
+ * 2に入るのは、次のすべてを満たすときだけ
+ *
+ * - 記録にStopの時刻がある。次のターンが始まればnullに戻る (session-hook-status.tsの
+ *   getStoppedAt)。Escの中断ではStopが来ないので、作業中の記録のまま止まる。これも3で拾う
+ * - その周回の状態の判定がhookの記録を採った (bridge-collector.tsのhookAdopted)。記録は、
+ *   CLIの状態ファイルと食い違って捨てられた後もメモリに残る。--settingsを読まずに手で
+ *   起動し直したclaudeでは、hookの記録を判定に使わない
+ * - Stopの時点で裏に残ったサブエージェントの作業 (backgroundAgents) が0。残るStopは「止まったが、
+ *   まだ終わっていない」。このときhookは状態を作業中 (TOOL) に保つ (session-hook-status.tsの
+ *   「裏のサブエージェント」) ので、1で落ちる。裏の作業が終わると本体が起こされ、裏の作業の
+ *   無いStopが来て、IDLEとこの2に進む。`/proc` の無い環境では画面がhookを否定してIDLEに
+ *   戻り、hookの記録を採らないので3で付く (hookを使う前と同じ)
  *
  * 遷移を見張らないのは、状態を読むpreviewsがクライアントの接続ごとのpollingでしか
  * 動かないため。ブラウザを閉じて席を外している間 (印が要るまさにその間) は誰も状態を
- * 読まないので、遷移は見逃される。サーバーの再起動でも直前の状態を失う。会話の記録は
- * 残るので、戻ってきて最初に読んだときに印が付く。
+ * 読まないので、遷移は見逃される。Stopの時刻はhookを受けたときに記録されるので、
+ * 誰も読んでいなくても残る。
+ *
+ * hookの記録はメモリにだけあり、サーバーの再起動で消える。その間に終わったセッションは、
+ * 再起動のあとに3で付く (会話の記録とseen_atはディスクに残る)。デプロイの前から動いている
+ * claudeや、--settingsを読んでいない起動も、hookが来ないので3で決まる。
  *
  * - 対象の状態はIDLEとERR。ERRはセッション自体が壊れた画面 (bridge-collector.tsの
  *   detectStatus) で、終わり方の1つとして見るまで残す。AWAITING (確認待ち) は札が
  *   既に別にあり、人の判断を待っているので「終わった」に含めない。READY (会話が無い)、
  *   STOP、作業中も含めない
- * - 会話のレコードかどうかとmtimeの扱いは手動の休止と同じ (transcript-conversation-since.ts)。
+ * - 3の会話のレコードかどうかとmtimeの扱いは手動の休止と同じ (transcript-conversation-since.ts)。
  *   mtimeは読みに行くかの門にだけ使う
- * - 判定はここ (isUnseenDone) 1か所に寄せる。Claude CodeのStop hookで「終わった」を
- *   受け取れるようになったら、ここを差し替える
  *
  * ## 「見た」の決め方と保存
  *
@@ -40,14 +63,36 @@
  */
 
 import type { BridgeSessionStatus } from "@ark/shared";
+import type { HookStatusEntry } from "./session-hook-status.js";
 
 /** 印の対象になる状態 (作業を終えて止まっている状態) */
 export function isFinishedStatus(status: BridgeSessionStatus): boolean {
   return status === "IDLE" || status === "ERR";
 }
 
+/** Stop hookの記録のうち、「終わった」の判定に使う欄 */
+export interface HookStopRecord {
+  /** Stop / StopFailureを受けた時刻 (サーバーの時計) */
+  stoppedAt: number;
+  /** Stopの時点で裏に残っていたサブエージェントの作業の数 */
+  backgroundAgents: number;
+}
+
+/** hookの記録からStopの記録を取り出す。Stopを受けていなければnull */
+export function hookStopRecordOf(
+  entry: HookStatusEntry | null
+): HookStopRecord | null {
+  if (!entry || entry.stoppedAt === null) return null;
+  return {
+    stoppedAt: entry.stoppedAt,
+    backgroundAgents: entry.backgroundAgents,
+  };
+}
+
 export interface UnseenDoneInput {
   bridgeStatus: BridgeSessionStatus;
+  /** その周回の状態の判定がhookの記録を採ったときだけ渡すStopの記録。無ければnull */
+  hookStop: HookStopRecord | null;
   /** 人が最後に見た時刻。記録が無ければnull */
   seenAt: number | null;
   /** transcriptのmtime。読めなければnull */
@@ -61,6 +106,10 @@ export function isUnseenDone(input: UnseenDoneInput): boolean {
   if (!isFinishedStatus(input.bridgeStatus)) return false;
   // 記録が無い行はupsertSessionを通っていない古い行だけ。見たものとして扱う
   if (input.seenAt === null) return false;
+  const stop = input.hookStop;
+  if (stop && stop.backgroundAgents === 0 && stop.stoppedAt > input.seenAt) {
+    return true;
+  }
   if (input.lastUpdatedAt === null || input.lastUpdatedAt <= input.seenAt) {
     return false;
   }
@@ -80,17 +129,19 @@ export function resolveUnseenDone(
     sessionId: string;
     bridgeStatus: BridgeSessionStatus;
     lastUpdatedAt: number | null;
+    hookStop: HookStopRecord | null;
   }>,
   deps: SessionUnseenDoneDeps
 ): Map<string, boolean> {
   const result = new Map<string, boolean>();
   if (previews.length === 0) return result;
   const seenAts = deps.getSeenAts();
-  for (const { sessionId, bridgeStatus, lastUpdatedAt } of previews) {
+  for (const { sessionId, bridgeStatus, lastUpdatedAt, hookStop } of previews) {
     result.set(
       sessionId,
       isUnseenDone({
         bridgeStatus,
+        hookStop,
         seenAt: seenAts.get(sessionId) ?? null,
         lastUpdatedAt,
         hasConversationSince: since =>
