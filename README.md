@@ -49,7 +49,7 @@ If a session's branch has a GitHub pull request, its row shows the PR number and
 
 ### It is the real Claude Code
 
-Ark does not reimplement the agent. Each session is the interactive `claude` CLI in a detached tmux session, shown through [ttyd](https://github.com/tsl0922/ttyd), and the chat view is drawn from Claude's own transcript files. Sessions keep running when the Ark server restarts, and Ark reattaches to them when it comes back.
+Ark does not reimplement the agent. Each session is the interactive `claude` CLI in a detached tmux session, shown through [ttyd](https://github.com/tsl0922/ttyd), and the chat view is drawn from Claude's own transcript files. Sessions keep running when the Ark server restarts, and Ark reattaches to them when it comes back. If a reboot takes tmux down with them, pressing the row resumes the same conversation (`claude --resume`).
 
 ### Long explanations go on a board, not in the chat
 

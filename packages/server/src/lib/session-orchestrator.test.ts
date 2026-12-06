@@ -278,6 +278,46 @@ describe("SessionOrchestrator - セッションの起動と再起動", () => {
       expect(mockedTmux.createSession.mock.calls[0]).toEqual(["/path/to/work"]);
     });
 
+    it("tmux の作成に失敗したら (claude は起動していない) 試した記録を消す", async () => {
+      mockedDb.getSessionByWorktreePath.mockReturnValue(dormantRow as never);
+      mockedChooseResumeTarget.mockReturnValue({
+        kind: "resume",
+        claudeSessionId: CLAUDE_ID,
+      });
+      mockedTmux.createSession.mockRejectedValueOnce(new Error("tmux down"));
+      await expect(
+        orchestrator.startSession("wt-1", "/path/to/work", "/repo", {
+          resumeIfDormant: true,
+        })
+      ).rejects.toThrow("tmux down");
+      expect(mockedDb.clearResumeAttemptIfMatches).toHaveBeenCalledWith(
+        "/path/to/work",
+        CLAUDE_ID
+      );
+    });
+
+    it("サーバーの起動時に、確かめていない試行が残るセッションを確かめ直す", () => {
+      vi.useFakeTimers();
+      // 復元は worktree が実在しないセッションを掃除するので、実在するパスを使う
+      const livePath = os.tmpdir();
+      mockedTmux.getAllSessions.mockReturnValue([
+        makeTmuxSession({ id: "live-1", worktreePath: livePath }),
+      ] as never);
+      mockedDb.getSessionByWorktreePath.mockReturnValue(dormantRow as never);
+      mockedDb.getResumeAttemptId.mockReturnValueOnce(CLAUDE_ID as never);
+      mockedTmux.getPaneCurrentCommand.mockReturnValue({
+        ok: true,
+        value: "claude",
+      });
+      new SessionOrchestrator();
+      vi.advanceTimersByTime(RESUME_CONFIRM_DELAY_MS);
+      expect(mockedTmux.getPaneCurrentCommand).toHaveBeenCalledWith("live-1");
+      expect(mockedDb.clearResumeAttemptIfMatches).toHaveBeenCalledWith(
+        livePath,
+        CLAUDE_ID
+      );
+    });
+
     it("しばらく後に claude が前面で動いていれば、試した記録を消す", async () => {
       vi.useFakeTimers();
       mockedDb.getSessionByWorktreePath.mockReturnValue(dormantRow as never);

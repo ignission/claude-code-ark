@@ -344,6 +344,16 @@ export class SessionOrchestrator extends EventEmitter {
         console.log(
           `[Orchestrator] Restored session: ${tmuxSession.tmuxSessionName} -> ${dbSession.id} (status: ${dbSession.status})`
         );
+        // 会話を戻して確かめる前にサーバーが止まった (デプロイなど) なら、ここで確かめ直す。
+        // tmux が生きていて claude が前面なら、その試行は成功していた (session-resume.ts)
+        const pendingResume = db.getResumeAttemptId(tmuxSession.worktreePath);
+        if (pendingResume) {
+          this.scheduleResumeConfirmation(
+            tmuxSession.id,
+            tmuxSession.worktreePath,
+            pendingResume
+          );
+        }
       }
       // 既定以外の設定ディレクトリで動いているなら、JsonlTailManager などが
       // その下の JSONL を見つけられるように覚えておく
@@ -583,10 +593,24 @@ export class SessionOrchestrator extends EventEmitter {
       ? this.decideResume(worktreePath, dormantRow !== null)
       : undefined;
 
+    // Ark 側の失敗 (claude を起動する前、または起動した tmux を畳んだ) では、試したことにしない。
+    // 残すと、同じ会話は二度と戻せなくなる
+    const forgetResumeAttempt = () => {
+      if (resumeSessionId) {
+        db.clearResumeAttemptIfMatches(worktreePath, resumeSessionId);
+      }
+    };
+
     // board MCP (ark-board / board_write) 用の per-session token/config を用意する。
     // 未起動/未注入なら tmuxManager の --mcp-config 設定を null にリセットする
     // (tmuxManager は共有インスタンスのため、前回セッションの設定を持ち越さない)。
-    const boardPrep = this.prepareBoardMcpConfig();
+    let boardPrep: ReturnType<typeof this.prepareBoardMcpConfig>;
+    try {
+      boardPrep = this.prepareBoardMcpConfig();
+    } catch (e) {
+      forgetResumeAttempt();
+      throw e;
+    }
 
     // 新規tmuxセッションを作成
     let tmuxSession: TmuxSession;
@@ -596,6 +620,7 @@ export class SessionOrchestrator extends EventEmitter {
         : await tmuxManager.createSession(worktreePath);
     } catch (e) {
       if (boardPrep) this.discardBoardMcpConfig(boardPrep.cfgPath);
+      forgetResumeAttempt();
       throw e;
     }
     if (boardPrep) {
@@ -621,6 +646,7 @@ export class SessionOrchestrator extends EventEmitter {
     } catch (e) {
       this.unregisterBoardToken(tmuxSession.id);
       tmuxManager.killSession(tmuxSession.id);
+      forgetResumeAttempt();
       throw e;
     }
 
@@ -642,6 +668,7 @@ export class SessionOrchestrator extends EventEmitter {
       ttydManager.stopInstance(tmuxSession.id);
       tmuxManager.killSession(tmuxSession.id);
       this.unregisterBoardToken(tmuxSession.id);
+      forgetResumeAttempt();
       throw error;
     }
 
