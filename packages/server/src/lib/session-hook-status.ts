@@ -96,9 +96,17 @@
  * 裏の作業が終わるか、ユーザーが止める (エージェントの一覧で x) と、本体が起こされて
  * UserPromptSubmit から次のターンが始まり、裏の作業の無い Stop が来る (どちらも実測)。
  *
- * - `background_tasks` のうち、動いているサブエージェント (`type: "subagent"`) だけを数えて
- *   `backgroundAgents` に持つ。裏のシェル (`type: "shell"`) は数えない。dev server のように
- *   終わらないシェルがあり、数えると作業中に張り付く
+ * `background_tasks` に並ぶのは動いている作業 (running / pending) だけで、終わったものは
+ * 消える (CLI の hook の型の説明)。種類は shell / subagent / monitor / workflow / MCP のタスク。
+ *
+ * - サブエージェントが自分の作業 (Bash の run_in_background) を裏に回すと、サブエージェントは
+ *   いったん報告を返して本体を起こし、`background_tasks` から消える。残るのはそのシェルだけで、
+ *   シェルが終わるとサブエージェントが再開して本体をまた起こす (実測)
+ * - そこで `backgroundAgents` には、subagent と workflow に、サブエージェントが裏に回した
+ *   シェルを足して数える。サブエージェントのシェルは、サブエージェントの PostToolUse
+ *   (`agent_id` 付き) の `tool_response.backgroundTaskId` で id を覚えて見分ける
+ *   (`subagentShellIds`)。本体が裏に回したシェルと monitor は数えない。dev server のように
+ *   終わらないものがあり、数えると作業中に張り付く
  * - `backgroundAgents` が 0 でない Stop は background にし、状態は作業中 (TOOL) を出す。
  *   裏で動くあいだ、CLI の状態ファイルは idle になることも busy のまま更新時刻が止まる
  *   こともある (どちらも実測) ので、状態ファイルの idle では否定しない。画面も入力待ちに
@@ -147,7 +155,7 @@ export type HookActivity =
   | "tool"
   | "awaiting"
   | "idle"
-  /** 本体は Stop したが、裏のサブエージェントが動いている */
+  /** 本体は Stop したが、裏でサブエージェントの作業が動いている */
   | "background";
 
 export interface HookStatusEntry {
@@ -158,8 +166,16 @@ export interface HookStatusEntry {
   claudeSessionId: string | null;
   /** Stop / StopFailure を受けた時刻。次のターンが始まれば null */
   stoppedAt: number | null;
-  /** Stop の時点で裏に残っていたサブエージェントの数 (冒頭の「裏のサブエージェント」) */
+  /** Stop の時点で裏に残っていたサブエージェントの作業の数 (冒頭の「裏のサブエージェント」) */
   backgroundAgents: number;
+  /** サブエージェントが裏に回したシェルの id。次の Stop まで持ち越す */
+  subagentShellIds: string[];
+}
+
+/** `background_tasks` の 1 件のうち、数えるのに使う欄 */
+export interface BackgroundTask {
+  id: string | null;
+  type: string | null;
 }
 
 /** hook の stdin のうち、状態の判定に使う欄だけ */
@@ -171,19 +187,35 @@ export interface SessionHookEvent {
   agentId: string | null;
   /** SessionStart の source */
   source: string | null;
-  backgroundAgents: number;
+  /** Stop / SubagentStop の `background_tasks` */
+  backgroundTasks: BackgroundTask[];
+  /** PostToolUse の `tool_response.backgroundTaskId` (裏に回した Bash の id) */
+  backgroundTaskId: string | null;
 }
 
-/** `background_tasks` のうち、動いているサブエージェントの数 */
-function countBackgroundAgents(tasks: unknown): number {
-  if (!Array.isArray(tasks)) return 0;
-  return tasks.filter(task => {
-    if (typeof task !== "object" || task === null) return false;
-    const { type, status } = task as Record<string, unknown>;
-    return (
-      type === "subagent" && (status === undefined || status === "running")
-    );
-  }).length;
+function parseBackgroundTasks(tasks: unknown): BackgroundTask[] {
+  if (!Array.isArray(tasks)) return [];
+  return tasks
+    .filter(
+      (task): task is Record<string, unknown> =>
+        typeof task === "object" && task !== null
+    )
+    .map(task => ({ id: str(task.id), type: str(task.type) }));
+}
+
+/** 裏に残るサブエージェントの作業の数。数え方は冒頭の「裏のサブエージェント」 */
+function countBackgroundAgents(
+  tasks: BackgroundTask[],
+  subagentShellIds: readonly string[]
+): number {
+  return tasks.filter(
+    task =>
+      task.type === "subagent" ||
+      task.type === "workflow" ||
+      (task.type === "shell" &&
+        task.id !== null &&
+        subagentShellIds.includes(task.id))
+  ).length;
 }
 
 function str(value: unknown): string | null {
@@ -205,7 +237,11 @@ export function parseSessionHookPayload(
     toolName: str(json.tool_name),
     agentId: str(json.agent_id),
     source: str(json.source),
-    backgroundAgents: countBackgroundAgents(json.background_tasks),
+    backgroundTasks: parseBackgroundTasks(json.background_tasks),
+    backgroundTaskId:
+      typeof json.tool_response === "object" && json.tool_response !== null
+        ? str((json.tool_response as Record<string, unknown>).backgroundTaskId)
+        : null,
   };
 }
 
@@ -255,6 +291,7 @@ export function applySessionHookEvent(
     claudeSessionId: ev.claudeSessionId ?? prev?.claudeSessionId ?? null,
     stoppedAt: null,
     backgroundAgents: 0,
+    subagentShellIds: prev?.subagentShellIds ?? [],
     ...extra,
   });
 
@@ -263,6 +300,13 @@ export function applySessionHookEvent(
     if (ev.event === "PermissionRequest") return next("awaiting");
     if (ev.event === "PreToolUse" && AWAITING_TOOLS.has(ev.toolName ?? ""))
       return next("awaiting");
+    // 裏に回したシェルの id を覚える。状態と時刻は変えない
+    if (ev.event === "PostToolUse" && ev.backgroundTaskId && prev) {
+      return {
+        ...prev,
+        subagentShellIds: [...prev.subagentShellIds, ev.backgroundTaskId],
+      };
+    }
     return prev;
   }
 
@@ -281,11 +325,21 @@ export function applySessionHookEvent(
     case "PostToolUseFailure":
       return next("thinking");
     case "Stop":
-    case "StopFailure":
-      return next(ev.backgroundAgents > 0 ? "background" : "idle", {
+    case "StopFailure": {
+      const subagentShellIds = (prev?.subagentShellIds ?? []).filter(id =>
+        ev.backgroundTasks.some(task => task.id === id)
+      );
+      const backgroundAgents = countBackgroundAgents(
+        ev.backgroundTasks,
+        subagentShellIds
+      );
+      return next(backgroundAgents > 0 ? "background" : "idle", {
         stoppedAt: now,
-        backgroundAgents: ev.backgroundAgents,
+        backgroundAgents,
+        // 裏に残っていないシェルの id は捨てる
+        subagentShellIds,
       });
+    }
     default:
       return prev;
   }

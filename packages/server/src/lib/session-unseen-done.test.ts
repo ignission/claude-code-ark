@@ -168,6 +168,14 @@ describe("handleSessionSeen", () => {
   });
 });
 
+/** 裏で動くサブエージェントを n 件並べた background_tasks */
+function agents(n: number) {
+  return Array.from({ length: n }, (_, i) => ({
+    id: `a${i}`,
+    type: "subagent",
+  }));
+}
+
 /** hookのイベントを作る (session-hook-status.tsのparseSessionHookPayloadの結果の形) */
 function ev(
   event: string,
@@ -180,7 +188,8 @@ function ev(
     toolName: null,
     agentId: null,
     source: null,
-    backgroundAgents: 0,
+    backgroundTasks: [],
+    backgroundTaskId: null,
     ...extra,
   };
 }
@@ -261,7 +270,7 @@ describe("hookの記録とStopの記録", () => {
     const store = new SessionHookStatusStore();
     store.apply("s1", ev("UserPromptSubmit"), 1_500);
     expect(hookStopRecordOf(store.get("s1"))).toBeNull();
-    store.apply("s1", ev("Stop", { backgroundAgents: 1 }), 2_000);
+    store.apply("s1", ev("Stop", { backgroundTasks: agents(1) }), 2_000);
     expect(hookStopRecordOf(store.get("s1"))).toEqual({
       stoppedAt: 2_000,
       backgroundAgents: 1,
@@ -368,7 +377,7 @@ describe("hookあり / hookなし / 再起動 / 裏の作業", () => {
     const { conversationAt, unseen } = make([1_500, 2_000]);
     const store = new SessionHookStatusStore();
     store.apply("s1", ev("UserPromptSubmit"), 1_500);
-    store.apply("s1", ev("Stop", { backgroundAgents: 1 }), 2_000);
+    store.apply("s1", ev("Stop", { backgroundTasks: agents(1) }), 2_000);
     // hookが作業中 (TOOL) を出している間 (session-hook-status.tsのbackground)
     expect(unseen("TOOL", 2_000, stopOf(store))).toBe(false);
     // 裏の作業が終わり、本体が起こされて次のターンを終えた
@@ -382,7 +391,7 @@ describe("hookあり / hookなし / 再起動 / 裏の作業", () => {
   it("裏のサブエージェントが残るStopで画面がhookを否定したとき (/procの無い環境) は、会話の記録で決める", () => {
     const { unseen } = make([1_500, 2_000]);
     const store = new SessionHookStatusStore();
-    store.apply("s1", ev("Stop", { backgroundAgents: 1 }), 2_000);
+    store.apply("s1", ev("Stop", { backgroundTasks: agents(1) }), 2_000);
     // hookの記録を採らない周回なので呼び出し側はnullを渡す。渡されても2には入らない
     expect(unseen("IDLE", 2_500, null)).toBe(true);
     expect(unseen("IDLE", 2_500, stopOf(store))).toBe(true);
@@ -391,7 +400,7 @@ describe("hookあり / hookなし / 再起動 / 裏の作業", () => {
   it("裏のサブエージェントが残るStopでも、会話の記録が無ければ付かない", () => {
     const { unseen } = make();
     const store = new SessionHookStatusStore();
-    store.apply("s1", ev("Stop", { backgroundAgents: 1 }), 2_000);
+    store.apply("s1", ev("Stop", { backgroundTasks: agents(1) }), 2_000);
     expect(unseen("IDLE", 2_000, stopOf(store))).toBe(false);
   });
 });

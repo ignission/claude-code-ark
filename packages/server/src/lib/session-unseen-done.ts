@@ -28,7 +28,7 @@
  * - その周回の状態の判定がhookの記録を採った (bridge-collector.tsのhookAdopted)。記録は、
  *   CLIの状態ファイルと食い違って捨てられた後もメモリに残る。--settingsを読まずに手で
  *   起動し直したclaudeでは、hookの記録を判定に使わない
- * - Stopの時点で裏に残ったサブエージェント (backgroundAgents) が0。残るStopは「止まったが、
+ * - Stopの時点で裏に残ったサブエージェントの作業 (backgroundAgents) が0。残るStopは「止まったが、
  *   まだ終わっていない」。このときhookは状態を作業中 (TOOL) に保つ (session-hook-status.tsの
  *   「裏のサブエージェント」) ので、1で落ちる。裏の作業が終わると本体が起こされ、裏の作業の
  *   無いStopが来て、IDLEとこの2に進む。`/proc` の無い環境では画面がhookを否定してIDLEに
@@ -74,7 +74,7 @@ export function isFinishedStatus(status: BridgeSessionStatus): boolean {
 export interface HookStopRecord {
   /** Stop / StopFailureを受けた時刻 (サーバーの時計) */
   stoppedAt: number;
-  /** Stopの時点で裏に残っていたサブエージェントの数 */
+  /** Stopの時点で裏に残っていたサブエージェントの作業の数 */
   backgroundAgents: number;
 }
 

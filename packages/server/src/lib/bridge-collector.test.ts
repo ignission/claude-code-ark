@@ -354,6 +354,7 @@ describe("bridge-collector - /clear 直後を待機にする", () => {
         claudeSessionId: "c1",
         stoppedAt: null,
         backgroundAgents: 0,
+        subagentShellIds: [],
       },
       cliRecord,
       cliSupported: true,
@@ -438,6 +439,7 @@ describe("bridge-collector - /clear 直後を待機にする", () => {
             claudeSessionId: "c1",
             stoppedAt: 10_000,
             backgroundAgents: 1,
+            subagentShellIds: [],
           },
         }
       )

@@ -25,9 +25,18 @@ function ev(
     toolName: null,
     agentId: null,
     source: null,
-    backgroundAgents: 0,
+    backgroundTasks: [],
+    backgroundTaskId: null,
     ...extra,
   };
+}
+
+/** 裏で動くサブエージェントを n 件並べた background_tasks */
+function agents(n: number) {
+  return Array.from({ length: n }, (_, i) => ({
+    id: `a${i}`,
+    type: "subagent",
+  }));
 }
 
 /** イベントを順に当てて、最後の記録を返す */
@@ -61,11 +70,29 @@ describe("parseSessionHookPayload", () => {
       toolName: null,
       agentId: null,
       source: null,
-      backgroundAgents: 1,
+      backgroundTasks: [{ id: "t1", type: "subagent" }],
+      backgroundTaskId: null,
     });
   });
 
-  it("background_tasks は動いているサブエージェントだけを数える (2.1.337 の実測の形)", () => {
+  it("サブエージェントの PostToolUse から、裏に回した Bash の id を取る (2.1.337 の実測の形)", () => {
+    const parsed = parseSessionHookPayload({
+      hook_event_name: "PostToolUse",
+      agent_id: "ad2f69f1225bb8324",
+      tool_name: "Bash",
+      tool_input: { command: "sleep 40", run_in_background: true },
+      tool_response: {
+        stdout: "",
+        backgroundTaskId: "bkqr648zv",
+      },
+    });
+    expect(parsed).toMatchObject({
+      agentId: "ad2f69f1225bb8324",
+      backgroundTaskId: "bkqr648zv",
+    });
+  });
+
+  it("background_tasks の数え方 (2.1.337 の実測の形)", () => {
     const parsed = parseSessionHookPayload({
       hook_event_name: "Stop",
       background_tasks: [
@@ -83,11 +110,20 @@ describe("parseSessionHookPayload", () => {
           description: "40秒待機する (バックグラウンド)",
           command: "sleep 40",
         },
-        { id: "x", type: "subagent", status: "completed" },
         null,
       ],
     });
-    expect(parsed?.backgroundAgents).toBe(1);
+    expect(parsed?.backgroundTasks).toEqual([
+      { id: "ae1c9acc1c83fd76d", type: "subagent" },
+      { id: "bjwg02xj4", type: "shell" },
+    ]);
+    if (!parsed) return;
+    // サブエージェントは数え、本体の裏のシェルは数えない
+    expect(applySessionHookEvent(null, parsed, 1)).toMatchObject({
+      activity: "background",
+      backgroundAgents: 1,
+      subagentShellIds: [],
+    });
   });
 
   it("イベント名が無い・オブジェクトでなければ null", () => {
@@ -157,14 +193,76 @@ describe("applySessionHookEvent", () => {
 
   it("裏のサブエージェントが残る Stop は background にし、数を持つ", () => {
     expect(
-      run([ev("UserPromptSubmit"), ev("Stop", { backgroundAgents: 2 })])
+      run([ev("UserPromptSubmit"), ev("Stop", { backgroundTasks: agents(2) })])
     ).toMatchObject({ activity: "background", backgroundAgents: 2 });
+  });
+
+  it("サブエージェントが自分の作業を裏に回すと、残ったシェルを数えて background を保つ (実測の順)", () => {
+    const sub = { agentId: "ad2f" };
+    const shell = { id: "bkqr648zv", type: "shell" };
+    const subagent = { id: "ad2f", type: "subagent" };
+    const entry = run([
+      ev("UserPromptSubmit"),
+      ev("PreToolUse", { toolName: "Agent" }),
+      ev("PostToolUse", { toolName: "Agent" }),
+      ev("Stop", { backgroundTasks: [subagent] }),
+      ev("PreToolUse", { ...sub, toolName: "Bash" }),
+      ev("PostToolUse", {
+        ...sub,
+        toolName: "Bash",
+        backgroundTaskId: "bkqr648zv",
+      }),
+      ev("SubagentStop", { ...sub, backgroundTasks: [subagent, shell] }),
+      // サブエージェントの途中の報告で本体が起こされる。サブエージェントは一覧から消える
+      ev("UserPromptSubmit"),
+      ev("Stop", { backgroundTasks: [shell] }),
+    ]);
+    expect(entry).toMatchObject({
+      activity: "background",
+      backgroundAgents: 1,
+      subagentShellIds: ["bkqr648zv"],
+    });
+    // シェルが終わり、サブエージェントが再開して本体を起こす
+    if (!entry) return;
+    const after = applySessionHookEvent(
+      applySessionHookEvent(entry, ev("UserPromptSubmit"), 50_000),
+      ev("Stop"),
+      51_000
+    );
+    expect(after).toMatchObject({
+      activity: "idle",
+      backgroundAgents: 0,
+      subagentShellIds: [],
+    });
+  });
+
+  it("本体が裏に回したシェルだけが残る Stop は idle (dev server で作業中に張り付かない)", () => {
+    expect(
+      run([
+        ev("UserPromptSubmit"),
+        ev("PostToolUse", { toolName: "Bash", backgroundTaskId: "dev1" }),
+        ev("Stop", { backgroundTasks: [{ id: "dev1", type: "shell" }] }),
+      ])
+    ).toMatchObject({ activity: "idle", backgroundAgents: 0 });
+  });
+
+  it("workflow は数え、monitor は数えない", () => {
+    expect(
+      run([
+        ev("Stop", {
+          backgroundTasks: [
+            { id: "w", type: "workflow" },
+            { id: "m", type: "monitor" },
+          ],
+        }),
+      ])
+    ).toMatchObject({ activity: "background", backgroundAgents: 1 });
   });
 
   it("裏の作業が終わって本体が起こされ、裏の作業の無い Stop で idle に進む", () => {
     const entry = run([
       ev("UserPromptSubmit"),
-      ev("Stop", { backgroundAgents: 1 }),
+      ev("Stop", { backgroundTasks: agents(1) }),
       // 裏の作業の終わり (または x で止めた) の通知で本体が起こされる
       ev("UserPromptSubmit"),
       ev("Stop"),
@@ -252,6 +350,7 @@ function entry(
     claudeSessionId: CLAUDE_ID,
     stoppedAt: null,
     backgroundAgents: 0,
+    subagentShellIds: [],
     ...extra,
   };
 }
@@ -298,6 +397,7 @@ describe("resolveHookStatus (状態ファイルを読める環境)", () => {
     const bg = entry("background", 10_000, {
       stoppedAt: 10_000,
       backgroundAgents: 1,
+      subagentShellIds: [],
     });
 
     it("状態ファイルが Stop のあと idle になっても、画面が入力待ちでも作業中", () => {
