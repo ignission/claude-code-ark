@@ -130,6 +130,13 @@ import {
   listTranscriptPathsForWorktree,
   normalizeRequestedFilePath,
 } from "./lib/session-file-download.js";
+import {
+  parseSessionHookPayload,
+  resolveHookSessionId,
+  SESSION_HOOK_PATH,
+  SESSION_HOOK_QUERY,
+  sessionHookStatusStore,
+} from "./lib/session-hook-status.js";
 import { sessionOrchestrator } from "./lib/session-orchestrator.js";
 import {
   handleSessionRest,
@@ -511,6 +518,42 @@ export async function startServer(
       "Quick Tunnel mode enabled - using temporary *.trycloudflare.com URL with token authentication"
     );
   }
+
+  // ===== セッションの状態の hook 受け口 (session-hook-status.ts) =====
+  // 全体の JSON parser (10kb) より前に置く。Stop の last_assistant_message や
+  // PreToolUse の tool_input (Write の本文) は 10kb を超えることがあり、超えると
+  // 413 で黙って落ちる (hook 側は || true で失敗を捨てる)。token を確かめてから読む
+  app.post(
+    SESSION_HOOK_PATH,
+    (req, res, next) => {
+      if (!auqHookBridge.verifyToken(req.headers[AUQ_TOKEN_HEADER])) {
+        res.status(403).json({ error: "forbidden" });
+        return;
+      }
+      next();
+    },
+    express.json({ limit: "2mb" }),
+    (req, res) => {
+      const event = parseSessionHookPayload(req.body);
+      if (!event) {
+        res.status(400).json({ error: "bad request" });
+        return;
+      }
+      const sessionId = resolveHookSessionId(
+        req.query[SESSION_HOOK_QUERY],
+        event.cwd,
+        {
+          hasSession: id =>
+            sessionOrchestrator.getSessionWorktreePath(id) !== null,
+          sessionIdByWorktree: cwd =>
+            sessionOrchestrator.getSessionByWorktree(cwd)?.id ?? null,
+        }
+      );
+      // Ark 管理外の claude (手で起動したもの等) からの hook は無視する
+      if (sessionId) sessionHookStatusStore.apply(sessionId, event);
+      res.status(204).end();
+    }
+  );
 
   // JSON body parser（Settings API用）
   app.use(express.json({ limit: "10kb" }));

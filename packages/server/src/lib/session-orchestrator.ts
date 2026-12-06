@@ -31,6 +31,7 @@ import { db } from "./database.js";
 import { getErrorMessage } from "./errors.js";
 import { cleanupLegacyContextSettings } from "./legacy-context-settings-cleanup.js";
 import { buildScreenTail, dropTrailingPromptBox } from "./screen-tail.js";
+import { sessionHookStatusStore } from "./session-hook-status.js";
 import { type TmuxSession, tmuxManager } from "./tmux-manager.js";
 import {
   describeTmuxReadFailure,
@@ -1013,7 +1014,13 @@ export class SessionOrchestrator extends EventEmitter {
           session.worktreePath,
           configDir,
           cliRecord?.sessionId ?? null
-        )
+        ),
+      {
+        entry: sessionHookStatusStore.get(sessionId),
+        cliRecord,
+        cliSupported: process.platform === "linux",
+        now: Date.now(),
+      }
     );
     return {
       bridgeStatus: status,
@@ -1036,6 +1043,8 @@ export class SessionOrchestrator extends EventEmitter {
     timestamp: number;
   }> {
     const allSessions = tmuxManager.getAllSessions();
+    // 停止・再起動で消えたセッションの hook の記録を捨てる
+    sessionHookStatusStore.retainOnly(allSessions.map(session => session.id));
     const previews: Array<{
       sessionId: string;
       activityText: string;
@@ -1070,6 +1079,9 @@ export class SessionOrchestrator extends EventEmitter {
       // 画面が IDLE でも、現行 transcript に会話が 1 件も無ければ待機に倒す。
       // /clear 直後の画面は空にならない (起動バナー・お知らせ・打った `/clear` が
       // 残る) ので、画面だけでは応答直後と区別できない
+      //
+      // 状態の正本は Claude Code の hook (session-hook-status.ts)。画面の判定は、
+      // hook がまだ来ていないか、状態ファイルが hook の主張を崩したときの予備
       const { status: bridgeStatus } = analyzeBridgeStatus(
         raw,
         session.status === "stopped",
@@ -1079,7 +1091,13 @@ export class SessionOrchestrator extends EventEmitter {
             session.worktreePath,
             this.getSessionConfigDir(session.id),
             cliRecord?.sessionId ?? null
-          )
+          ),
+        {
+          entry: sessionHookStatusStore.get(session.id),
+          cliRecord,
+          cliSupported: process.platform === "linux",
+          now: Date.now(),
+        }
       );
       const allLines = stripAnsi(raw)
         .split("\n")

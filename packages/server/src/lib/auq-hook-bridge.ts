@@ -16,6 +16,9 @@
  *   (2026-06-10 実機検証: 質問表示とほぼ同時に発火、--dangerously-skip-
  *   permissions と共存可)
  *
+ * 同じ settings に、セッションの状態 (作業中 / 待ち / 終わった) を報告する
+ * hook も載せる。決まりは session-hook-status.ts にある。
+ *
  * セキュリティ:
  *   - エンドポイントは起動毎に生成するランダム token を要求する
  *   - token は settings ファイル (0600) の hook コマンドにのみ埋め込まれる
@@ -31,6 +34,12 @@ import {
 } from "./board-session-start-hook.js";
 import { db } from "./database.js";
 import { getDataDir } from "./paths.js";
+import {
+  ARK_SESSION_ENV,
+  SESSION_HOOK_EVENTS,
+  SESSION_HOOK_PATH,
+  SESSION_HOOK_QUERY,
+} from "./session-hook-status.js";
 
 export const AUQ_EVENT_PATH = "/api/internal/auq-event";
 export const AUQ_TOKEN_HEADER = "x-ark-auq-token";
@@ -94,28 +103,35 @@ export class AuqHookBridge {
     // curl: -m 3 で TUI をブロックしない / 失敗は無視 (hook が claude の
     // 進行を止めないことを最優先)。stdin の JSON をそのまま転送する。
     const command = `curl -s -m 3 -X POST 'http://127.0.0.1:${port}${AUQ_EVENT_PATH}' -H 'Content-Type: application/json' -H '${AUQ_TOKEN_HEADER}: ${this.token}' --data-binary @- >/dev/null 2>&1 || true`;
-    const settings = {
-      hooks: {
-        SessionStart: [
-          {
-            hooks: [
-              {
-                type: "command",
-                command: boardSessionStartHookCommand(
-                  boardSessionStartHookPath
-                ),
-              },
-            ],
-          },
-        ],
-        PreToolUse: [
-          {
-            matcher: "AskUserQuestion",
-            hooks: [{ type: "command", command }],
-          },
-        ],
-      },
+    const hooks: Record<string, unknown[]> = {
+      SessionStart: [
+        {
+          hooks: [
+            {
+              type: "command",
+              command: boardSessionStartHookCommand(boardSessionStartHookPath),
+            },
+          ],
+        },
+      ],
+      PreToolUse: [
+        {
+          matcher: "AskUserQuestion",
+          hooks: [{ type: "command", command }],
+        },
+      ],
     };
+    // セッションの状態 (作業中 / 待ち / 終わった) の報告 (session-hook-status.ts)。
+    // URL のセッション id は claude の環境変数をシェルが展開する。出力は捨てる
+    // (SessionStart / UserPromptSubmit の標準出力は会話に足されるため)
+    const statusCommand = `curl -s -g -m 2 -X POST "http://127.0.0.1:${port}${SESSION_HOOK_PATH}?${SESSION_HOOK_QUERY}=\${${ARK_SESSION_ENV}:-}" -H 'Content-Type: application/json' -H '${AUQ_TOKEN_HEADER}: ${this.token}' --data-binary @- >/dev/null 2>&1 || true`;
+    for (const event of SESSION_HOOK_EVENTS) {
+      hooks[event] = [
+        ...(hooks[event] ?? []),
+        { hooks: [{ type: "command", command: statusCommand }] },
+      ];
+    }
+    const settings = { hooks };
     fs.writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, {
       mode: 0o600,
     });

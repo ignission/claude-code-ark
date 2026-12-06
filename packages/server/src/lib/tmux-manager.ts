@@ -13,6 +13,7 @@ import type { SpecialKey } from "@ark/shared";
 import { nanoid } from "nanoid";
 import { errnoCode, errnoMessage } from "./errors.js";
 import { m } from "./i18n.js";
+import { ARK_SESSION_ENV } from "./session-hook-status.js";
 import { resolveClaudePath, resolveTmuxPath } from "./system.js";
 import {
   describeTmuxReadFailure,
@@ -420,6 +421,8 @@ export class TmuxManager extends EventEmitter {
       // 継承されるのを防ぐ。Storybook dev mode 等が development 前提で
       // 動作するため、production が継承されると DefinePlugin の NODE_ENV
       // conflict 等で React Refresh が壊れる ($RefreshSig$ is not defined)
+      // ARK_SESSION_ID は claude の hook が状態をどのセッションのものとして
+      // 報告するかの印 (session-hook-status.ts)
       const newSessionResult = spawnSync(
         TMUX_BINARY_PATH,
         [
@@ -435,6 +438,8 @@ export class TmuxManager extends EventEmitter {
           "CLAUDE_CODE_NO_FLICKER=1",
           "-e",
           "NODE_ENV=",
+          "-e",
+          `${ARK_SESSION_ENV}=${id}`,
         ],
         { stdio: "pipe", timeout: TMUX_CMD_TIMEOUT_MS }
       );
