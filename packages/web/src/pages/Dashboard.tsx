@@ -60,6 +60,12 @@ import { useSettings } from "@/hooks/useSettings";
 import { useSocket } from "@/hooks/useSocket";
 import { useTodos } from "@/hooks/useTodos";
 import { useViewerTabs } from "@/hooks/useViewerTabs";
+import {
+  resolveAttendingSessionId,
+  useMarkAttendedSessionSeen,
+  usePageAttended,
+  withoutAttended,
+} from "@/lib/attending-session";
 import { requestChatDraft } from "@/lib/chat-draft-store";
 import {
   findHomeSession,
@@ -211,6 +217,8 @@ export default function Dashboard() {
     setWorktreeDisplayName,
     restartSession,
     setSessionRested,
+    sessionUnseenDone,
+    markSessionSeen,
     messageShortcuts,
     createShortcut,
     updateShortcut,
@@ -241,6 +249,31 @@ export default function Dashboard() {
   const [mobileActiveTab, setMobileActiveTab] = useState<MobileTab>("session");
   const [mobileSessionSubView, setMobileSessionSubView] =
     useState<SessionSubView>("list");
+  // 終わったがまだ見ていない印 (lib/attending-session.ts)。いま見ているセッションは
+  // 見たことをサーバーへ送り、一覧からもその場で外す
+  const pageAttended = usePageAttended();
+  const attendingSessionId = resolveAttendingSessionId({
+    isMobile,
+    selectedSessionId,
+    selectedExists:
+      selectedSessionId !== null && sessions.has(selectedSessionId),
+    // MobileLayoutと同じく、画面の登録が無ければ画面のタブはセッションのタブとして扱う
+    mobileActiveTab:
+      mobileActiveTab === "screen" && screens.length === 0
+        ? "session"
+        : mobileActiveTab,
+    mobileSessionSubView,
+    pageAttended,
+  });
+  useMarkAttendedSessionSeen(
+    attendingSessionId,
+    sessionUnseenDone,
+    markSessionSeen
+  );
+  const listedUnseenDone = useMemo(
+    () => withoutAttended(sessionUnseenDone, attendingSessionId),
+    [sessionUnseenDone, attendingSessionId]
+  );
   // モバイルで会話モードへ切り替える要求 (分岐TODOから話し始めたとき)
   const [chatViewRequest, setChatViewRequest] =
     useState<ChatViewRequest | null>(null);
@@ -950,6 +983,7 @@ export default function Dashboard() {
         homeSession ? sessionStatuses.get(homeSession.id) : undefined
       )}
       running={homeSession !== null}
+      unseenDone={homeSession !== null && listedUnseenDone.has(homeSession.id)}
       selected={
         !isMobile &&
         homeSession !== null &&
@@ -1228,6 +1262,7 @@ export default function Dashboard() {
           sessionLiveTails={sessionLiveTails}
           sessionPlanLimits={sessionPlanLimits}
           sessionPrStatuses={sessionPrStatuses}
+          sessionUnseenDone={listedUnseenDone}
           sessionTodoCounts={sessionTodoCounts}
           renderTodoPane={(session, openWorktree) => (
             <TodoPane
@@ -1269,6 +1304,7 @@ export default function Dashboard() {
               sessionLastUpdatedAt={sessionLastUpdatedAt}
               sessionPrStatuses={sessionPrStatuses}
               sessionTodoCounts={sessionTodoCounts}
+              sessionUnseenDone={listedUnseenDone}
               selectedSessionId={selectedSessionId}
               worktreeDisplayNames={worktreeDisplayNames}
               onOpenSession={handleSelectSession}

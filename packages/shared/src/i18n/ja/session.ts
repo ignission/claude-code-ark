@@ -83,6 +83,7 @@ export const session = {
   row: {
     editDisplayName: "表示名を編集",
     openTodos: (count: number) => `未完了の TODO ${count} 件`,
+    unseenDone: "終わった。まだ開いていない",
     menuLabel: (name: string, branch: string | null | undefined) =>
       branch ? `${name} (${branch}) のメニュー` : `${name}のメニュー`,
   },

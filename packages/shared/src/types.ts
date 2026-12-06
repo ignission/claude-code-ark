@@ -457,6 +457,10 @@ export interface ServerToClientEvents {
        * セッションのプランの使用量。読めない、まだ読んでいない、は null
        */
       planLimits: PlanLimits | null;
+      /**
+       * 作業が終わったが、人がまだ見ていない。判定はサーバー (session-unseen-done.ts)
+       */
+      unseenDone: boolean;
       timestamp: number;
     }>
   ) => void;
@@ -834,6 +838,8 @@ export interface ClientToServerEvents {
   "session:restart": (data: { sessionId: string }) => void;
   /** 手動で休止にする (rested: true) / 休止から戻す (rested: false) */
   "session:rest": (data: { sessionId: string; rested: boolean }) => void;
+  /** 人がセッションを見た (session-unseen-done.ts)。終わったがまだ見ていない印を消す */
+  "session:seen": (data: { sessionId: string }) => void;
 
   // メッセージショートカット
   "shortcut:list": () => void;
