@@ -336,6 +336,16 @@ export class SessionDatabase {
         throw e;
       }
     }
+    // マイグレーション: sessionsテーブルにresume_attempt_id列を追加
+    // (tmux が消えた会話を戻すのを 1 回だけにするため。session-resume.ts)
+    try {
+      this.db.exec("ALTER TABLE sessions ADD COLUMN resume_attempt_id TEXT");
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (!msg.includes("duplicate column name")) {
+        throw e;
+      }
+    }
     // 旧 root の保存値は実ファイルの移行を保証できず stale tab を作るため、
     // prefix rewrite せず無効化する。同じ UPDATE の再実行は結果を変えない。
     this.db
@@ -506,6 +516,7 @@ export class SessionDatabase {
         parent_repo_path = COALESCE(excluded.parent_repo_path, parent_repo_path),
         -- Starting or restarting a session is an act of attention, so it clears a manual rest
         rested_at = NULL,
+        -- resume_attempt_id is left as is: a resume attempt must outlive the upsert that follows the launch (session-resume.ts)
         updated_at = excluded.updated_at
     `);
     stmt.run(
@@ -616,6 +627,41 @@ export class SessionDatabase {
       "UPDATE sessions SET rested_at = NULL, updated_at = ? WHERE id = ? AND rested_at = ?"
     );
     return stmt.run(now, sessionId, restedAt).changes > 0;
+  }
+
+  /**
+   * tmux が消えた会話を戻そうとして、まだ成否を確かめていない claude のセッション ID。
+   * 1 回だけ試すための記録 (session-resume.ts)。worktree の行が無いか、記録が無ければ null
+   */
+  getResumeAttemptId(worktreePath: string): string | null {
+    const row = this.db
+      .prepare("SELECT resume_attempt_id FROM sessions WHERE worktree_path = ?")
+      .get(worktreePath) as { resume_attempt_id: string | null } | undefined;
+    return row?.resume_attempt_id ?? null;
+  }
+
+  /** 会話を戻す前に、試す claude のセッション ID を記録する。行があって更新したら true */
+  setResumeAttemptId(worktreePath: string, claudeSessionId: string): boolean {
+    const now = new Date().toISOString();
+    const stmt = this.db.prepare(
+      "UPDATE sessions SET resume_attempt_id = ?, updated_at = ? WHERE worktree_path = ?"
+    );
+    return stmt.run(claudeSessionId, now, worktreePath).changes > 0;
+  }
+
+  /**
+   * 戻せたと確かめたら記録を消す。確かめるまでの間に別の ID を試し直していたら、
+   * その記録は消さない (比較と更新を単一 SQL にする)
+   */
+  clearResumeAttemptIfMatches(
+    worktreePath: string,
+    claudeSessionId: string
+  ): boolean {
+    const now = new Date().toISOString();
+    const stmt = this.db.prepare(
+      "UPDATE sessions SET resume_attempt_id = NULL, updated_at = ? WHERE worktree_path = ? AND resume_attempt_id = ?"
+    );
+    return stmt.run(now, worktreePath, claudeSessionId).changes > 0;
   }
 
   /** 手動で休止にしているセッションの id → 休止にした時刻 */

@@ -13,6 +13,7 @@ import type { SpecialKey } from "@ark/shared";
 import { nanoid } from "nanoid";
 import { errnoCode, errnoMessage } from "./errors.js";
 import { m } from "./i18n.js";
+import { isClaudeSessionId } from "./session-resume.js";
 import { resolveClaudePath, resolveTmuxPath } from "./system.js";
 import {
   describeTmuxReadFailure,
@@ -167,6 +168,67 @@ function resolveValidatedClaudePath(): string {
     );
   }
   return resolved;
+}
+
+/**
+ * tmux のシェルへ send-keys で打つ claude の起動コマンドを組み立てる。
+ * 新しく起動するときも、会話を戻すとき (resumeSessionId) も、ここを通して同じオプションを付ける。
+ *
+ * claude binary は resolveValidatedClaudePath() の結果を受け取る。これにより:
+ *   - .app 配布で system PATH に claude が無い環境でも、同梱 SDK 付属の
+ *     claude (`app.asar.unpacked/node_modules/@anthropic-ai/.../claude`) を起動できる
+ *   - 解決できない場合は "claude" 文字列にフォールバック (PATH 解決を shell に委譲)
+ *
+ * shell quoting は POSIX 互換の single-quote で wrap する: 全シェルで文字列内
+ * のメタ文字解釈が止まるため、double-quote で `$` `` ` `` `\` `"` が解釈される
+ * リスクを避けられる (codex P1 指摘対応)。
+ *
+ * @throws resumeSessionId が UUID の形でない場合 (シェルへ渡す値なので弾く)
+ */
+export function buildClaudeLaunchCommand(options: {
+  claudeBinary: string;
+  skipPermissions: boolean;
+  settingsPath: string | null;
+  mcpConfigPath: string | null;
+  resumeSessionId?: string;
+}): string {
+  const claudeArg =
+    options.claudeBinary === "claude"
+      ? "claude"
+      : posixShellQuote(options.claudeBinary);
+  // AskUserQuestion hook 等を注入する claude 用 settings (--settings)。
+  // サーバー起動時に setClaudeSettingsPath で設定される。
+  const settingsArg = options.settingsPath
+    ? ` --settings ${posixShellQuote(options.settingsPath)}`
+    : "";
+  // board_write 等の per-session MCP server を注入する --mcp-config。
+  // SessionOrchestrator が起動直前に setClaudeMcpConfigPath で設定する。
+  // --strict-mcp-config は付けない。strict を付けるとユーザーの project
+  // .mcp.json / global 設定の他 MCP が全て無効化されるため、board MCP は
+  // 既存 MCP に上乗せする（strict なしなら追加マージされる）。
+  const mcpConfigArg = options.mcpConfigPath
+    ? ` --mcp-config ${posixShellQuote(options.mcpConfigPath)}`
+    : "";
+  // セッションが Ark サーバープロセス (やその親、tmux サーバー) の
+  // CLAUDE_CONFIG_DIR を意図せず継承すると、transcript が想定外の config dir
+  // 配下に書かれ、JSONL tail (チャットビュー) が参照する ~/.claude/projects と
+  // 不整合になる。tmux の -e は空文字設定しかできず、claude は空文字
+  // CLAUDE_CONFIG_DIR を「cwd を config dir に使う」と解釈して worktree 内に
+  // projects/ 等を作ってしまう (実機確認済み) ため、シェル変数ごと unset してから起動する。
+  const envPrefix = "unset CLAUDE_CONFIG_DIR; ";
+  const skipFlag = options.skipPermissions
+    ? " --dangerously-skip-permissions"
+    : "";
+  let resumeArg = "";
+  if (options.resumeSessionId !== undefined) {
+    if (!isClaudeSessionId(options.resumeSessionId)) {
+      throw new Error(
+        `Invalid claude session id for --resume: ${JSON.stringify(options.resumeSessionId)}`
+      );
+    }
+    resumeArg = ` --resume ${posixShellQuote(options.resumeSessionId)}`;
+  }
+  return `${envPrefix}${claudeArg}${skipFlag}${settingsArg}${mcpConfigArg}${resumeArg}`;
 }
 
 /** 送信を許可する特殊キーのホワイトリスト */
@@ -360,53 +422,23 @@ export class TmuxManager extends EventEmitter {
    * 新しいtmuxセッションを作成してclaude-codeを起動
    *
    * @param worktreePath 作業ディレクトリ
+   * @param options.resumeSessionId 渡すと `--resume <id>` で同じ会話を開く (session-resume.ts)
    */
-  async createSession(worktreePath: string): Promise<TmuxSession> {
+  async createSession(
+    worktreePath: string,
+    options: { resumeSessionId?: string } = {}
+  ): Promise<TmuxSession> {
     const id = nanoid(8);
     const tmuxSessionName = `${this.SESSION_PREFIX}${id}`;
 
-    // 起動コマンド
-    // claude binary は resolveClaudePath() で絶対パスを取得する。これにより:
-    //   - .app 配布で system PATH に claude が無い環境でも、同梱 SDK 付属の
-    //     claude (`app.asar.unpacked/node_modules/@anthropic-ai/.../claude`) を起動できる
-    //   - 解決できない場合は "claude" 文字列にフォールバック (PATH 解決を shell に委譲)
-    //
-    // 解決結果は shell に渡す文字列になるので以下を assert する:
-    //   - 絶対パス (path.isAbsolute) であること
-    //   - 改行 / NUL / shell metachar を含まないこと
-    //     ( ' " ` $ \ \n 等が含まれていれば双方向に injection 余地が出る)
-    // assertion 違反時は "claude" フォールバックして resolver 側の異常を握りつぶさず
-    // ログに残す。
-    // shell quoting は POSIX 互換の single-quote で wrap する: 全シェルで文字列内
-    // のメタ文字解釈が止まるため、double-quote で `$` `` ` `` `\` `"` が解釈される
-    // リスクを避けられる (codex P1 指摘対応)。
-    const claudeBinary = resolveValidatedClaudePath();
-    const claudeArg =
-      claudeBinary === "claude" ? "claude" : posixShellQuote(claudeBinary);
-    // AskUserQuestion hook 等を注入する claude 用 settings (--settings)。
-    // サーバー起動時に setClaudeSettingsPath で設定される。
-    const settingsArg = this.claudeSettingsPath
-      ? ` --settings ${posixShellQuote(this.claudeSettingsPath)}`
-      : "";
-    // board_write 等の per-session MCP server を注入する --mcp-config。
-    // SessionOrchestrator が起動直前に setClaudeMcpConfigPath で設定する。
-    // --strict-mcp-config は付けない。strict を付けるとユーザーの project
-    // .mcp.json / global 設定の他 MCP が全て無効化されるため、board MCP は
-    // 既存 MCP に上乗せする（strict なしなら追加マージされる）。
-    const mcpConfigArg = this.claudeMcpConfigPath
-      ? ` --mcp-config ${posixShellQuote(this.claudeMcpConfigPath)}`
-      : "";
-    // セッションが Ark サーバープロセス (やその親、tmux サーバー) の
-    // CLAUDE_CONFIG_DIR を意図せず継承すると、transcript が想定外の config dir
-    // 配下に書かれ、JSONL tail (チャットビュー) が参照する ~/.claude/projects と
-    // 不整合になる。tmux の -e は空文字設定しかできず、claude は空文字
-    // CLAUDE_CONFIG_DIR を「cwd を config dir に使う」と解釈して worktree 内に
-    // projects/ 等を作ってしまう (実機確認済み) ため、シェル変数ごと unset してから起動する。
-    const envPrefix = "unset CLAUDE_CONFIG_DIR; ";
-    const skipFlag = this.skipPermissions
-      ? " --dangerously-skip-permissions"
-      : "";
-    const claudeCmd = `${envPrefix}${claudeArg}${skipFlag}${settingsArg}${mcpConfigArg}`;
+    // 起動コマンドの組み立ては buildClaudeLaunchCommand にある (resume も同じ組み立てを通す)
+    const claudeCmd = buildClaudeLaunchCommand({
+      claudeBinary: resolveValidatedClaudePath(),
+      skipPermissions: this.skipPermissions,
+      settingsPath: this.claudeSettingsPath,
+      mcpConfigPath: this.claudeMcpConfigPath,
+      resumeSessionId: options.resumeSessionId,
+    });
 
     let tmuxCreated = false;
 
@@ -649,6 +681,25 @@ export class TmuxManager extends EventEmitter {
     if (!result.ok) return result;
     const value = findEnvValue(result.stdout, name);
     return value === null ? NOT_SET : { ok: true, value };
+  }
+
+  /**
+   * pane の前面で動いているコマンド名 (`#{pane_current_command}`)。
+   * 会話を戻したあと、claude が終了してシェルに戻っていないかを確かめるのに使う (session-resume.ts)。
+   * 画面のテキストではなくプロセスの名前なので、内容のパースにはあたらない
+   */
+  getPaneCurrentCommand(sessionId: string): TmuxReadResult<string> {
+    const session = this.sessions.get(sessionId);
+    if (!session) return NO_SESSION;
+    const result = runTmux([
+      "display-message",
+      "-p",
+      "-t",
+      session.tmuxSessionName,
+      "#{pane_current_command}",
+    ]);
+    if (!result.ok) return result;
+    return { ok: true, value: result.stdout.trim() };
   }
 
   /**

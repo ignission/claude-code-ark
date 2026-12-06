@@ -33,6 +33,7 @@ vi.mock("./tmux-manager.js", async () => {
     // restoreExistingSessions → detectEnvConfigDir が参照する (env 無し = not-set)
     getEnv = vi.fn(() => ({ ok: false, failure: { kind: "not-set" } }));
     getPaneEnv = vi.fn(() => ({ ok: false, failure: { kind: "not-set" } }));
+    getPaneCurrentCommand = vi.fn();
   }
   const tmuxManager = new TmuxManagerStub();
   // 複数の SessionOrchestrator インスタンス（各testで生成）が listener を追加するため
@@ -78,8 +79,18 @@ vi.mock("./database.js", () => {
     updateSessionRepoPath: vi.fn(),
     updateSessionStatus: vi.fn(),
     deleteSession: vi.fn(),
+    getResumeAttemptId: vi.fn(() => null),
+    setResumeAttemptId: vi.fn(() => true),
+    clearResumeAttemptIfMatches: vi.fn(() => true),
   };
   return { db };
+});
+
+// どの会話を戻すかの判定は実機の ~/.claude/projects を見るため差し替える
+// (判定そのものは session-resume.test.ts で検証する)
+vi.mock("./session-resume.js", async importOriginal => {
+  const actual = await importOriginal<typeof import("./session-resume.js")>();
+  return { ...actual, chooseResumeTarget: vi.fn() };
 });
 
 // child_process は deriveRepoPath() の execFileSync 用にモック。
@@ -105,6 +116,10 @@ import type { BoardMcpServer } from "./board-mcp-server.js";
 import { BoardSessionRegistry } from "./board-mcp-server.js";
 import { db } from "./database.js";
 import { SessionOrchestrator } from "./session-orchestrator.js";
+import {
+  chooseResumeTarget,
+  RESUME_CONFIRM_DELAY_MS,
+} from "./session-resume.js";
 import { tmuxManager } from "./tmux-manager.js";
 import { ttydManager } from "./ttyd-manager.js";
 
@@ -112,6 +127,7 @@ const mockedDb = vi.mocked(db);
 const mockedCleanup = vi.mocked(cleanupLegacyContextSettings);
 const mockedTmux = vi.mocked(tmuxManager);
 const mockedTtyd = vi.mocked(ttydManager);
+const mockedChooseResumeTarget = vi.mocked(chooseResumeTarget);
 
 /**
  * テスト用のtmuxセッション雛形
@@ -170,6 +186,145 @@ describe("SessionOrchestrator - セッションの起動と再起動", () => {
       expect(mockedTmux.createSession).toHaveBeenCalledTimes(1);
       expect(mockedTmux.createSession.mock.calls[0]).toEqual(["/path/to/work"]);
       expect(orchestrator.getSessionConfigDir(managed.id)).toBeNull();
+    });
+  });
+
+  // ============================================================
+  // startSession - tmux が消えたセッションを同じ会話で戻す
+  // ============================================================
+
+  describe("startSession (tmux が消えたセッションを戻す)", () => {
+    const CLAUDE_ID = "0b5c3f2e-8d1a-4c7b-9e6f-123456789abc";
+    const dormantRow = {
+      id: "old-tmux-id",
+      worktreeId: "wt-1",
+      worktreePath: "/path/to/work",
+      status: "active",
+      createdAt: new Date(),
+      lastDiagramPath: ".claude/diagrams/x.diagram.html",
+    };
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("resumeIfDormant が無ければ判定せず、新しく起動する (task_start / worktree 作成)", async () => {
+      mockedDb.getSessionByWorktreePath.mockReturnValue(dormantRow as never);
+      await orchestrator.startSession("wt-1", "/path/to/work", "/repo");
+      expect(mockedChooseResumeTarget).not.toHaveBeenCalled();
+      expect(mockedDb.setResumeAttemptId).not.toHaveBeenCalled();
+      expect(mockedTmux.createSession.mock.calls[0]).toEqual(["/path/to/work"]);
+    });
+
+    it("行が残っていれば、試す ID を起動より前に記録してから --resume で起こす", async () => {
+      mockedDb.getSessionByWorktreePath.mockReturnValue(dormantRow as never);
+      mockedChooseResumeTarget.mockReturnValue({
+        kind: "resume",
+        claudeSessionId: CLAUDE_ID,
+      });
+      const managed = await orchestrator.startSession(
+        "wt-1",
+        "/path/to/work",
+        "/repo",
+        { resumeIfDormant: true }
+      );
+      expect(mockedChooseResumeTarget).toHaveBeenCalledWith("/path/to/work", {
+        resumeAttemptId: null,
+      });
+      expect(mockedDb.setResumeAttemptId).toHaveBeenCalledWith(
+        "/path/to/work",
+        CLAUDE_ID
+      );
+      expect(
+        mockedDb.setResumeAttemptId.mock.invocationCallOrder[0]
+      ).toBeLessThan(mockedTmux.createSession.mock.invocationCallOrder[0]);
+      expect(mockedTmux.createSession.mock.calls[0]).toEqual([
+        "/path/to/work",
+        { resumeSessionId: CLAUDE_ID },
+      ]);
+      expect(managed.lastDiagramPath).toBe(dormantRow.lastDiagramPath);
+    });
+
+    it("行が無ければ戻す対象ではない (null を渡す)", async () => {
+      mockedChooseResumeTarget.mockReturnValue({
+        kind: "fresh",
+        reason: "not-dormant",
+      });
+      await orchestrator.startSession("wt-1", "/path/to/work", "/repo", {
+        resumeIfDormant: true,
+      });
+      expect(mockedChooseResumeTarget).toHaveBeenCalledWith(
+        "/path/to/work",
+        null
+      );
+      expect(mockedDb.setResumeAttemptId).not.toHaveBeenCalled();
+      expect(mockedTmux.createSession.mock.calls[0]).toEqual(["/path/to/work"]);
+    });
+
+    it("前に試した ID は判定に渡り、2 回目は新しく起動する", async () => {
+      mockedDb.getSessionByWorktreePath.mockReturnValue(dormantRow as never);
+      mockedDb.getResumeAttemptId.mockReturnValueOnce(CLAUDE_ID as never);
+      mockedChooseResumeTarget.mockReturnValue({
+        kind: "fresh",
+        reason: "already-attempted",
+      });
+      await orchestrator.startSession("wt-1", "/path/to/work", "/repo", {
+        resumeIfDormant: true,
+      });
+      expect(mockedChooseResumeTarget).toHaveBeenCalledWith("/path/to/work", {
+        resumeAttemptId: CLAUDE_ID,
+      });
+      expect(mockedDb.setResumeAttemptId).not.toHaveBeenCalled();
+      expect(mockedTmux.createSession.mock.calls[0]).toEqual(["/path/to/work"]);
+    });
+
+    it("しばらく後に claude が前面で動いていれば、試した記録を消す", async () => {
+      vi.useFakeTimers();
+      mockedDb.getSessionByWorktreePath.mockReturnValue(dormantRow as never);
+      mockedChooseResumeTarget.mockReturnValue({
+        kind: "resume",
+        claudeSessionId: CLAUDE_ID,
+      });
+      mockedTmux.getPaneCurrentCommand.mockReturnValue({
+        ok: true,
+        value: "claude",
+      });
+      const managed = await orchestrator.startSession(
+        "wt-1",
+        "/path/to/work",
+        "/repo",
+        { resumeIfDormant: true }
+      );
+      expect(mockedDb.clearResumeAttemptIfMatches).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(RESUME_CONFIRM_DELAY_MS);
+      expect(mockedTmux.getPaneCurrentCommand).toHaveBeenCalledWith(managed.id);
+      expect(mockedDb.clearResumeAttemptIfMatches).toHaveBeenCalledWith(
+        "/path/to/work",
+        CLAUDE_ID
+      );
+    });
+
+    it("シェルに戻っていたら (claude が終了した) 記録を残し、警告する", async () => {
+      vi.useFakeTimers();
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      mockedDb.getSessionByWorktreePath.mockReturnValue(dormantRow as never);
+      mockedChooseResumeTarget.mockReturnValue({
+        kind: "resume",
+        claudeSessionId: CLAUDE_ID,
+      });
+      mockedTmux.getPaneCurrentCommand.mockReturnValue({
+        ok: true,
+        value: "zsh",
+      });
+      await orchestrator.startSession("wt-1", "/path/to/work", "/repo", {
+        resumeIfDormant: true,
+      });
+      vi.advanceTimersByTime(RESUME_CONFIRM_DELAY_MS);
+      expect(mockedDb.clearResumeAttemptIfMatches).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("It will not be resumed again")
+      );
+      warn.mockRestore();
     });
   });
 

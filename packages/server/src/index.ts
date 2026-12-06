@@ -1974,10 +1974,12 @@ export async function startServer(
 
     socket.on("session:start", async ({ worktreeId, worktreePath }) => {
       try {
+        // 行を押して起こすときは、tmux が消えたセッションを同じ会話で戻す (session-resume.ts)
         const session = await sessionOrchestrator.startSession(
           worktreeId,
           worktreePath,
-          currentRepoPath ?? undefined
+          currentRepoPath ?? undefined,
+          { resumeIfDormant: true }
         );
         socket.emit("session:created", session);
       } catch (error) {

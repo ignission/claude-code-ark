@@ -13,7 +13,7 @@ Arkは、ローカルで動く複数のClaude Codeセッションを管理する
 | `git-tab.md` | Gitタブの範囲 (ブランチとリモートの操作まで。作業ツリーは書き換えない) |
 | `remote-access.md` | 単一ユーザーの前提 (セッション単位の権限は持たない) |
 
-次の機能の決まりは、該当コードのコメント (多くは冒頭) にある: 端末と会話の画面 (`SplitViewPane.tsx` / `FloatingTerminal.tsx` / `ttyd-reconnect.ts`)、AskUserQuestion (`auq-hook-bridge.ts` / `ask-user-question-state.ts` / `useOpenTerminalOnAuq.ts`)、セッションボード (`diagram-file.ts` / `diagram-image-layer.ts` / `diagram-sketch-layer.ts` / `board-session-start-hook.ts` / `DiagramPane.tsx` / `DiagramSwitcher.tsx`)、ファイルペイン (`file-manager.ts` の `writeFile` / `FileEditor.tsx` / `file-editor-state.ts` / `useFileTabs.ts`)、tmux読み取りの結果型 (`tmux-read-result.ts`)、リモート画面 (`screen-bridge.ts` / `ScreenPane.tsx`)、音声モード (`voice-turn-signals.ts` / `voice-mode-machine.ts` / `browser-speech.ts`)、分岐TODO (`chat-quick-actions.ts` / `todo-handlers.ts` / `TodoPane.tsx`)、次の一手 (`next-actions.ts` / `board-session-start-hook.ts`)、新しいタスク (`task-start.ts` / `NewTaskDialog.tsx` / `session-sections.ts`)、手動の休止 (`session-rest.ts` / `transcript-conversation-since.ts`)、リポジトリメンション (`repo-mention.ts`)。
+次の機能の決まりは、該当コードのコメント (多くは冒頭) にある: 端末と会話の画面 (`SplitViewPane.tsx` / `FloatingTerminal.tsx` / `ttyd-reconnect.ts`)、AskUserQuestion (`auq-hook-bridge.ts` / `ask-user-question-state.ts` / `useOpenTerminalOnAuq.ts`)、セッションボード (`diagram-file.ts` / `diagram-image-layer.ts` / `diagram-sketch-layer.ts` / `board-session-start-hook.ts` / `DiagramPane.tsx` / `DiagramSwitcher.tsx`)、ファイルペイン (`file-manager.ts` の `writeFile` / `FileEditor.tsx` / `file-editor-state.ts` / `useFileTabs.ts`)、tmux読み取りの結果型 (`tmux-read-result.ts`)、リモート画面 (`screen-bridge.ts` / `ScreenPane.tsx`)、音声モード (`voice-turn-signals.ts` / `voice-mode-machine.ts` / `browser-speech.ts`)、分岐TODO (`chat-quick-actions.ts` / `todo-handlers.ts` / `TodoPane.tsx`)、次の一手 (`next-actions.ts` / `board-session-start-hook.ts`)、新しいタスク (`task-start.ts` / `NewTaskDialog.tsx` / `session-sections.ts`)、手動の休止 (`session-rest.ts` / `transcript-conversation-since.ts`)、tmuxが消えたセッションの再開 (`session-resume.ts`)、リポジトリメンション (`repo-mention.ts`)。
 
 ## アーキテクチャ
 
@@ -44,6 +44,7 @@ Arkは、ローカルで動く複数のClaude Codeセッションを管理する
 - tmuxセッションはサーバーの再起動をまたいで残る (`cleanup()` はttydだけを止める)
 - セッションのメタデータ (worktreeId、statusなど) はSQLite (`data/sessions.db`) に持つ
 - サーバーは起動時に `ark-` で始まるtmuxセッションを見つけ、ttydを起動し直す
+- OSのリブートなどでtmuxセッションが消えても、SQLiteの行は残る。その行のworktreeを押すと、同じ会話を `claude --resume` で戻す (決まりは `session-resume.ts`)
 
 ### コンテキスト機構は持たない
 

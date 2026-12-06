@@ -31,6 +31,11 @@ import { db } from "./database.js";
 import { getErrorMessage } from "./errors.js";
 import { cleanupLegacyContextSettings } from "./legacy-context-settings-cleanup.js";
 import { buildScreenTail, dropTrailingPromptBox } from "./screen-tail.js";
+import {
+  chooseResumeTarget,
+  isClaudeStillRunning,
+  RESUME_CONFIRM_DELAY_MS,
+} from "./session-resume.js";
 import { type TmuxSession, tmuxManager } from "./tmux-manager.js";
 import {
   describeTmuxReadFailure,
@@ -524,6 +529,11 @@ export class SessionOrchestrator extends EventEmitter {
     options: {
       /** 親の worktree (task_start で起こすときだけ)。新しく作るセッションの行に記録する */
       parentWorktreePath?: string;
+      /**
+       * tmux が消えたセッションの行が残っていれば、同じ会話 (`--resume`) で起こす。
+       * 立てるのは人が行を押したとき (session:start) だけ (session-resume.ts)
+       */
+      resumeIfDormant?: boolean;
     } = {}
   ): Promise<ManagedSession> {
     // worktreePathから導出したrepoPathを優先する。
@@ -564,6 +574,15 @@ export class SessionOrchestrator extends EventEmitter {
       return managed;
     }
 
+    // tmux が消えたセッションの行が残っていれば、同じ会話で起こす (session-resume.ts)。
+    // prepareBoardMcpConfig と createSession の間に await を挟まないよう、先に決める
+    const dormantRow = options.resumeIfDormant
+      ? db.getSessionByWorktreePath(worktreePath)
+      : null;
+    const resumeSessionId = options.resumeIfDormant
+      ? this.decideResume(worktreePath, dormantRow !== null)
+      : undefined;
+
     // board MCP (ark-board / board_write) 用の per-session token/config を用意する。
     // 未起動/未注入なら tmuxManager の --mcp-config 設定を null にリセットする
     // (tmuxManager は共有インスタンスのため、前回セッションの設定を持ち越さない)。
@@ -572,7 +591,9 @@ export class SessionOrchestrator extends EventEmitter {
     // 新規tmuxセッションを作成
     let tmuxSession: TmuxSession;
     try {
-      tmuxSession = await tmuxManager.createSession(worktreePath);
+      tmuxSession = resumeSessionId
+        ? await tmuxManager.createSession(worktreePath, { resumeSessionId })
+        : await tmuxManager.createSession(worktreePath);
     } catch (e) {
       if (boardPrep) this.discardBoardMcpConfig(boardPrep.cfgPath);
       throw e;
@@ -636,10 +657,85 @@ export class SessionOrchestrator extends EventEmitter {
       ttydUrl: `/ttyd/${tmuxSession.id}/`,
       parentWorktreePath: options.parentWorktreePath ?? null,
       parentRepoPath,
+      // 戻した会話では、前に開いていた図のタブも戻す (行の値は upsert で残っている)
+      ...(resumeSessionId
+        ? { lastDiagramPath: dormantRow?.lastDiagramPath ?? null }
+        : {}),
     };
+
+    if (resumeSessionId) {
+      this.scheduleResumeConfirmation(
+        tmuxSession.id,
+        worktreePath,
+        resumeSessionId
+      );
+    }
 
     this.emit("session:created", managed);
     return managed;
+  }
+
+  /**
+   * tmux の無い worktree を同じ会話で起こすかを決め、起こすなら試したことを先に記録する。
+   * @returns `--resume` に渡す claude のセッション ID。新しく起動するなら undefined
+   */
+  private decideResume(
+    worktreePath: string,
+    hasDormantRow: boolean
+  ): string | undefined {
+    const decision = chooseResumeTarget(
+      worktreePath,
+      hasDormantRow
+        ? { resumeAttemptId: db.getResumeAttemptId(worktreePath) }
+        : null
+    );
+    if (decision.kind === "fresh") {
+      if (decision.reason !== "not-dormant") {
+        console.log(
+          `[Orchestrator] Starting a fresh claude for ${worktreePath} (not resuming: ${decision.reason})`
+        );
+      }
+      return undefined;
+    }
+    // 起動より前に書く。claude がすぐ終了しても、確かめる前にサーバーが止まっても、
+    // 同じ会話を二度は試さない
+    db.setResumeAttemptId(worktreePath, decision.claudeSessionId);
+    console.log(
+      `[Orchestrator] Resuming claude session ${decision.claudeSessionId} for ${worktreePath}`
+    );
+    return decision.claudeSessionId;
+  }
+
+  /**
+   * 会話を戻してしばらく後に、claude が動き続けているかを見る。
+   * 動いていれば試した記録を消し、次に tmux が消えたときにもまた戻せるようにする。
+   * シェルに戻っていた (claude が終了した) ら記録を残し、次は新しく起動する
+   */
+  private scheduleResumeConfirmation(
+    sessionId: string,
+    worktreePath: string,
+    claudeSessionId: string
+  ): void {
+    const timer = setTimeout(() => {
+      try {
+        const command = tmuxManager.getPaneCurrentCommand(sessionId);
+        if (command.ok && isClaudeStillRunning(command.value)) {
+          db.clearResumeAttemptIfMatches(worktreePath, claudeSessionId);
+          return;
+        }
+        const seen = command.ok
+          ? `foreground command: ${command.value || "(empty)"}`
+          : describeTmuxReadFailure(command.failure);
+        console.warn(
+          `[Orchestrator] Could not confirm that claude session ${claudeSessionId} resumed in ${worktreePath} (${seen}). It will not be resumed again`
+        );
+      } catch (error) {
+        console.error(
+          `[Orchestrator] Failed to confirm resume of ${claudeSessionId}: ${getErrorMessage(error)}`
+        );
+      }
+    }, RESUME_CONFIRM_DELAY_MS);
+    timer.unref?.();
   }
 
   /**
