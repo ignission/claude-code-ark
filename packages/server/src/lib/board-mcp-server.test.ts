@@ -236,6 +236,7 @@ describe("handleTaskStart", () => {
     const result = {
       worktreePath: "/r/app-fix",
       branch: "fix",
+      firstPrompt: "sent" as const,
       promptSent: true,
       message: "最初の文を送りました",
     };
@@ -274,6 +275,7 @@ describe("task_list", () => {
     state: "your_turn",
     bridgeStatus: "IDLE",
     pr: null,
+    firstPrompt: { state: "pending", reason: null, message: "待っています" },
   };
 
   it("呼び出し元の worktree の子を返す", async () => {

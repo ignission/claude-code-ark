@@ -158,7 +158,10 @@ import { resolveGhPath } from "./lib/system.js";
 import { resolveTaskRepo } from "./lib/task-repo.js";
 import {
   describeDelivery,
+  describeFirstPrompt,
+  replyWithin,
   startTask,
+  TASK_START_REPLY_BUDGET_MS,
   type TaskStartDeps,
 } from "./lib/task-start.js";
 import { tmuxManager } from "./lib/tmux-manager.js";
@@ -751,6 +754,13 @@ export async function startServer(
   const emitTodoChanged = () => io.emit("todo:changed");
   // socket に依存しないので connection の外で 1 回だけ作る (足すのは Claude の todo_add だけ)
   const todoHandlers = createTodoHandlers({ db, onChanged: emitTodoChanged });
+  // 前回のサーバーが送る前に止まった最初の文は、もう誰も送らない (task-start.ts)
+  const interruptedFirstPrompts = db.interruptPendingFirstPrompts();
+  if (interruptedFirstPrompts > 0) {
+    console.warn(
+      `[Task] ${interruptedFirstPrompts} first prompt(s) were left unsent by the previous server`
+    );
+  }
   // 新しいタスク (MCP の task_start と Socket.IO の task:start の共通の経路)。
   // worktree:create → 自動起動 → session:send と同じ部品を順に呼ぶ
   const taskStartDeps: TaskStartDeps = {
@@ -787,6 +797,13 @@ export async function startServer(
       sessionOrchestrator.readLaunchState(sessionId),
     sendMessage: (sessionId, message) =>
       sessionOrchestrator.sendMessage(sessionId, message),
+    firstPrompt: {
+      begin: sessionId => db.beginFirstPrompt(sessionId),
+      transition: (sessionId, from, to) =>
+        db.transitionFirstPrompt(sessionId, from, to),
+    },
+    conversationState: sessionId =>
+      sessionOrchestrator.readConversationState(sessionId),
     recordTodoStarted: (todoId, worktreePath) =>
       recordStartedForCreatedWorktree(
         { db, onChanged: emitTodoChanged },
@@ -828,6 +845,8 @@ export async function startServer(
   };
   const boardDeps: BoardMcpDeps = {
     async startTask(worktreePath, input) {
+      // 返すまでの上限は呼ばれた時点から数える (fetch と worktree の作成も含む)
+      const calledAt = Date.now();
       // 親は呼び出し元の worktree。リポジトリとベースの既定は親から引く
       const parent = sessionOrchestrator.getSessionByWorktree(worktreePath);
       const parentRepoPath = parent?.repoPath;
@@ -857,12 +876,16 @@ export async function startServer(
         ...(baseBranch ? { baseBranch } : {}),
         parentWorktreePath: worktreePath,
       });
-      const delivery = await started.delivery;
+      // 送り終えるのを待ちきれなければ pending で返す。送信は Ark の中で続く
+      const reply = await replyWithin(
+        taskStartDeps,
+        started.delivery,
+        TASK_START_REPLY_BUDGET_MS - (Date.now() - calledAt)
+      );
       return {
         worktreePath: started.worktreePath,
         branch: started.branch,
-        promptSent: delivery.sent,
-        message: describeDelivery(delivery),
+        ...reply,
       };
     },
     async listTasks(worktreePath) {
@@ -876,6 +899,7 @@ export async function startServer(
             sessionOrchestrator.readLaunchState(session.id)?.bridgeStatus ??
             null;
           const pr = prStatusCollector?.get(session.id) ?? null;
+          const firstPrompt = db.getFirstPrompt(session.id);
           return {
             name: path.basename(session.worktreePath),
             repoPath: session.repoPath ?? null,
@@ -890,6 +914,16 @@ export async function startServer(
                   state: pr.state,
                   isDraft: pr.isDraft,
                   checks: pr.checks,
+                }
+              : null,
+            firstPrompt: firstPrompt
+              ? {
+                  state: firstPrompt.state,
+                  reason:
+                    firstPrompt.state === "not_sent"
+                      ? firstPrompt.reason
+                      : null,
+                  message: describeFirstPrompt(firstPrompt),
                 }
               : null,
           };
@@ -2027,7 +2061,8 @@ export async function startServer(
           branch: started.branch,
         });
         const delivery = await started.delivery;
-        if (!delivery.sent) {
+        // 人が先に送った (already_started) なら、知らせることは無い
+        if (!delivery.sent && delivery.reason !== "already_started") {
           socket.emit("session:error", {
             sessionId: started.sessionId,
             error: describeDelivery(delivery),
@@ -2133,6 +2168,19 @@ export async function startServer(
 
     socket.on("session:send", ({ sessionId, message }) => {
       try {
+        // task_start の最初の文を待っている間に人が送ったら、Ark は最初の文を送らない
+        // (二重に送らない。task-start.ts)。送る前に止めるので、送信より先に変える
+        try {
+          db.transitionFirstPrompt(sessionId, "pending", {
+            state: "not_sent",
+            reason: "already_started",
+          });
+        } catch (error) {
+          // 記録に失敗しても人の送信は止めない (送る直前の会話の確かめが残る)
+          console.error(
+            `[Task] Failed to record the first prompt (${sessionId}): ${getErrorMessage(error)}`
+          );
+        }
         sessionOrchestrator.sendMessage(sessionId, message);
       } catch (error) {
         socket.emit("session:error", {

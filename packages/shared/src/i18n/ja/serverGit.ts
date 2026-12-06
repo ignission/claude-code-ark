@@ -70,6 +70,8 @@ export const serverGit = {
       "タスク名は英数字と . _ - / だけで書いてください (ブランチ名になります)",
     promptEmpty: "プロンプトが空です",
     promptSent: "最初の文を送りました",
+    promptPending:
+      "claude の起動を待っています。送れる状態になったら Ark が最初の文を送ります。自分で送ったり task_start を呼び直したりせず、task_list の firstPrompt で確かめてください",
     notSentAwaiting:
       "セッションが確認の応答を待っているため、最初の文を送っていません (セッションを開いて答えてから送ってください)",
     notSentTimeout:
@@ -77,6 +79,10 @@ export const serverGit = {
     notSentUnsupported:
       "この環境では claude の起動を確かめられないため、最初の文を送っていません",
     notSentGone: "セッションが止められたため、最初の文を送っていません",
+    notSentAlreadyStarted:
+      "セッションで会話が既に始まっていたため、最初の文を送っていません (二重に送らないため)",
+    notSentInterrupted:
+      "最初の文を送る前に Ark が再起動したため、送っていません",
     sendFailed: (reason: string) => `最初の文の送信に失敗しました: ${reason}`,
   },
 };

@@ -47,7 +47,10 @@ import {
   TmuxReadFailureReporter,
   type TmuxReadResult,
 } from "./tmux-read-result.js";
-import { readTranscriptConversationState } from "./transcript-conversation.js";
+import {
+  readTranscriptConversationState,
+  type TranscriptConversationState,
+} from "./transcript-conversation.js";
 import { readTranscriptLastUpdatedAt } from "./transcript-last-updated.js";
 import { ttydManager } from "./ttyd-manager.js";
 
@@ -1156,6 +1159,26 @@ export class SessionOrchestrator extends EventEmitter {
       cliState: cliRecord?.state ?? null,
       cliRecordSupported: process.platform === "linux",
     };
+  }
+
+  /**
+   * いま動いている claude の transcript に会話が既にあるか。task_start の最初の文を
+   * 二重に送らないために見る (task-start.ts)
+   */
+  readConversationState(sessionId: string): TranscriptConversationState {
+    const session = tmuxManager.getSession(sessionId);
+    if (!session) return "unknown";
+    const configDir = this.getSessionConfigDir(sessionId);
+    const cliRecord = cliSessionStatusReader.recordFor({
+      tmuxSessionName: session.tmuxSessionName,
+      worktreePath: session.worktreePath,
+      configDir,
+    });
+    return readTranscriptConversationState(
+      session.worktreePath,
+      configDir,
+      cliRecord?.sessionId ?? null
+    );
   }
 
   /**
