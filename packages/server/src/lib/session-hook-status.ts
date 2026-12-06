@@ -88,10 +88,10 @@
  *
  * ## 「終わった」
  *
- * Stop / StopFailure の時刻を `stoppedAt` に持つ (`getStoppedAt`)。セッション一覧に
- * 「終わったがまだ見ていない」を出すときは、画面の状態遷移から推すより、この値を
- * 使う方が確か。`backgroundTasks` は Stop の時点で裏に残っていた作業の数で、
- * 0 でなければ「止まったが、まだ終わっていない」。
+ * Stop / StopFailure の時刻を `stoppedAt` に持つ (`getStoppedAt`)。`backgroundTasks` は
+ * Stop の時点で裏に残っていた作業の数で、0 でなければ「止まったが、まだ終わっていない」。
+ * セッション一覧の「終わったがまだ見ていない」はこの 2 つで決める
+ * (使い方の決まりは `session-unseen-done.ts`)。
  */
 
 import type { BridgeSessionStatus } from "@ark/shared";

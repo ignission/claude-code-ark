@@ -419,6 +419,34 @@ describe("bridge-collector - /clear 直後を待機にする", () => {
         hook("awaiting")
       ).status
     ).toBe("STOP");
+    // hookAdopted: hook の記録を採ったかどうか (session-unseen-done.ts が Stop の記録を使う門)
+    expect(
+      analyzeBridgeStatus(
+        AFTER_CLEAR_SCREEN,
+        false,
+        "idle",
+        () => "has-conversation",
+        hook("idle", { ...record, state: "idle" })
+      ).hookAdopted
+    ).toBe(true);
+    expect(
+      analyzeBridgeStatus(
+        AFTER_CLEAR_SCREEN,
+        false,
+        null,
+        () => "has-conversation",
+        hook("idle", null)
+      ).hookAdopted
+    ).toBe(false);
+    expect(
+      analyzeBridgeStatus(
+        AFTER_CLEAR_SCREEN,
+        true,
+        "idle",
+        () => "has-conversation",
+        hook("idle", { ...record, state: "idle" })
+      ).hookAdopted
+    ).toBe(false);
   });
 
   it("IDLE 以外は transcript が空でも格下げしない", () => {

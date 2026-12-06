@@ -498,7 +498,8 @@ export async function startServer(
         getErrorMessage(err)
       );
     }
-    return previews.map(preview => ({
+    // hookStopは判定にだけ使い、クライアントへは配らない
+    return previews.map(({ hookStop: _hookStop, ...preview }) => ({
       ...preview,
       prStatus: prStatusCollector?.get(preview.sessionId) ?? null,
       planLimits: planLimitsCollector.get(configDirOf(preview.sessionId)),
