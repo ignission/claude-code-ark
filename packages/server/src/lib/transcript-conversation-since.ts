@@ -29,6 +29,8 @@
  * - 失敗 (ファイル無し・権限など) は「動いていない」。polling を落とさない
  *
  * 1 秒ごとの polling に載るので、大きさと mtime と since が同じなら読み直さない。
+ * 呼び出し側は休止 (rested_at) と見た印 (seen_at) の2つで、同じファイルを別のsinceで
+ * 聞くので、メモはファイルとsinceの組で持つ (ファイルだけで持つと、互いに毎回追い出し合う)。
  */
 
 import fs from "node:fs";
@@ -88,7 +90,6 @@ const defaultIo: TranscriptSinceIo = {
 interface MemoEntry {
   size: number;
   mtimeMs: number;
-  since: number;
   moved: boolean;
 }
 
@@ -118,13 +119,9 @@ export function hasConversationSince(
     const file = io.pickLatestJsonl(dir, worktreePath);
     if (!file) return false;
     const { size, mtimeMs } = io.statFile(file);
-    const cached = memo.get(file);
-    if (
-      cached &&
-      cached.size === size &&
-      cached.mtimeMs === mtimeMs &&
-      cached.since === since
-    ) {
+    const memoKey = `${file}\n${since}`;
+    const cached = memo.get(memoKey);
+    if (cached && cached.size === size && cached.mtimeMs === mtimeMs) {
       return cached.moved;
     }
     let moved = false;
@@ -142,7 +139,7 @@ export function hasConversationSince(
         break;
       }
     }
-    rememberFifoEntry(memo, file, { size, mtimeMs, since, moved }, MEMO_LIMIT);
+    rememberFifoEntry(memo, memoKey, { size, mtimeMs, moved }, MEMO_LIMIT);
     return moved;
   } catch {
     return false;

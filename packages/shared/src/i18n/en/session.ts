@@ -78,6 +78,7 @@ export const session: Messages["session"] = {
     editDisplayName: "Edit display name",
     openTodos: (count: number) =>
       `${count} open ${plural(count, "TODO", "TODOs")}`,
+    unseenDone: "Finished, not opened yet",
     menuLabel: (name: string, branch: string | null | undefined) =>
       branch ? `Menu for ${name} (${branch})` : `Menu for ${name}`,
   },
