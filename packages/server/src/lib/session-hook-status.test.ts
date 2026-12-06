@@ -294,6 +294,16 @@ describe("resolveHookStatus (状態ファイルを読める環境)", () => {
     ).toBe("AWAITING");
   });
 
+  it("hook は idle でも、新しい waiting なら待ち (UserPromptSubmit を経ないターン)", () => {
+    expect(
+      resolve({ entry: entry("idle"), cliRecord: cli("waiting", 10_500) })
+    ).toBe("AWAITING");
+    // idle の hook を状態ファイルの idle で捨てはしない
+    expect(
+      resolve({ entry: entry("idle"), cliRecord: cli("idle", 10_500) })
+    ).toBe("IDLE");
+  });
+
   it("claude のクラッシュ・終了 (生きた状態ファイルが無い) では hook を捨てる", () => {
     expect(resolve({ entry: entry("tool"), cliRecord: null })).toBeNull();
     expect(resolve({ entry: entry("idle"), cliRecord: null })).toBeNull();
@@ -348,6 +358,17 @@ describe("resolveHookStatus (/proc の無い環境)", () => {
     ).toBeNull();
   });
 
+  it("idle なのに画面が作業中か待ちなら、画面判定へ戻す", () => {
+    for (const screen of ["THINK", "TOOL", "AWAITING"] as const) {
+      expect(
+        resolve({ ...base, entry: entry("idle"), screen, now: 10_100 })
+      ).toBeNull();
+    }
+    expect(
+      resolve({ ...base, entry: entry("idle"), screen: "IDLE", now: 10_100 })
+    ).toBe("IDLE");
+  });
+
   it("awaiting なのに画面が作業中なら、許可されたとみて画面に合わせる", () => {
     expect(
       resolve({
@@ -365,6 +386,16 @@ describe("cliStateForMerge", () => {
     expect(
       cliStateForMerge("IDLE", entry("idle", 10_000), cli("busy", 9_000))
     ).toBeNull();
+  });
+
+  it("裏に作業を残した Stop なら、Stop より前の busy でも格上げする (更新時刻はターンの開始のまま)", () => {
+    expect(
+      cliStateForMerge(
+        "IDLE",
+        entry("idle", 10_000, { backgroundTasks: 1 }),
+        cli("busy", 5_000)
+      )
+    ).toBe("busy");
   });
 
   it("Stop より後の busy (裏のサブエージェント) では格上げする", () => {

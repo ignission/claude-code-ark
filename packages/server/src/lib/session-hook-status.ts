@@ -49,7 +49,8 @@
  * (本体の Stop の後に内部のエージェントの SubagentStop が来る。実測)。
  *
  * Notification は登録しない。`permission_prompt` は許可の画面から約 6 秒遅れて
- * 来るだけで、PermissionRequest と重なる。
+ * 来るだけで、PermissionRequest と重なる。PermissionRequest は許可の画面を出すときだけ
+ * 来る。auto mode で自動で許可された道具には来ず、AskUserQuestion には来る (実測)。
  *
  * ## hook が来ないときの否定 (`resolveHookStatus`)
  *
@@ -69,14 +70,17 @@
  *
  * - hook は作業中 / 待ち、状態ファイルは `idle` → hook を捨てて画面判定へ
  * - hook は awaiting、状態ファイルは `busy` → 作業中 (許可された)
- * - hook は作業中、状態ファイルは `waiting` → awaiting (hook を取りこぼした)
+ * - hook は awaiting 以外、状態ファイルは `waiting` → awaiting (hook を取りこぼした)
+ * - hook は idle、状態ファイルは `busy` → 作業中 (`cliStateForMerge`。裏のサブ
+ *   エージェントや、UserPromptSubmit を経ずに始まったターン)
  * - 状態ファイルが読めない (claude が死んだ、古い CLI) → hook を捨てる
  * - 状態ファイルの会話 id が hook のものと違う (hook の無い claude を手で起動した)
  *   → hook を捨てる
  *
  * `/proc` の無い環境 (macOS) では状態ファイルを使えないので、画面で否定する。
  * hook が作業中 / 待ちと言うのに画面が入力待ちのまま `SCREEN_STALE_MS` 過ぎたら
- * 画面判定へ戻す。awaiting なのに画面が作業中なら作業中にする。否定が外れたときに
+ * 画面判定へ戻す。awaiting なのに画面が作業中なら作業中にする。idle なのに画面が
+ * 作業中か待ちなら画面判定へ戻す。否定が外れたときに
  * 出るのは、この変更の前と同じ画面判定の結果で、それより悪い状態には倒れない。
  *
  * 記録はメモリにだけ持つ。サーバーを再起動すると消え、次の hook が来るまでは
@@ -292,8 +296,8 @@ export function resolveHookStatus(
       entry.claudeSessionId !== cliRecord.sessionId
     )
       return null;
-    if (working && cliRecord.updatedAt > entry.at) {
-      if (cliRecord.state === "idle") return null;
+    if (cliRecord.updatedAt > entry.at) {
+      if (working && cliRecord.state === "idle") return null;
       if (cliRecord.state === "busy" && entry.activity === "awaiting")
         return "TOOL";
       if (cliRecord.state === "waiting" && entry.activity !== "awaiting")
@@ -302,22 +306,27 @@ export function resolveHookStatus(
     return claimed;
   }
 
+  const screenWorking = screen === "TOOL" || screen === "THINK";
   if (working) {
     const screenIdle = screen === "IDLE" || screen === "READY";
     if (screenIdle && now - entry.at > SCREEN_STALE_MS) return null;
-    if (
-      entry.activity === "awaiting" &&
-      (screen === "TOOL" || screen === "THINK")
-    )
-      return screen;
+    if (entry.activity === "awaiting" && screenWorking) return screen;
+  } else if (screenWorking || screen === "AWAITING") {
+    // UserPromptSubmit を経ずに始まったターン等。画面が動いていれば画面に譲る
+    return null;
   }
   return claimed;
 }
 
 /**
  * hook の記録を返したあと、CLI の busy による格上げ (`mergeCliSessionState`) に
- * 渡してよい状態を返す。hook が Stop を受けたあとに残っている古い busy
- * (Stop より前に書かれたもの) では格上げしない。
+ * 渡してよい状態を返す。
+ *
+ * 裏に作業を残さずに Stop したあとの古い busy (Stop より前に書かれたもの) では
+ * 格上げしない。状態ファイルは Stop の直後に idle へ変わるが、その間の 1 tick だけ
+ * 作業中に見えるのを避ける。裏に作業が残っている Stop では格上げする。裏で
+ * サブエージェントが動くあいだ、状態ファイルは busy のまま更新時刻がターンの
+ * 開始から進まない (2.1.337 で実測) ので、時刻では新旧を見分けられない。
  */
 export function cliStateForMerge(
   hookStatus: BridgeSessionStatus | null,
@@ -325,7 +334,12 @@ export function cliStateForMerge(
   cliRecord: Pick<CliSessionRecord, "state" | "updatedAt"> | null
 ): CliSessionRecord["state"] | null {
   if (!cliRecord) return null;
-  if (hookStatus === "IDLE" && entry && cliRecord.updatedAt <= entry.at)
+  if (
+    hookStatus === "IDLE" &&
+    entry &&
+    entry.backgroundTasks === 0 &&
+    cliRecord.updatedAt <= entry.at
+  )
     return null;
   return cliRecord.state;
 }
