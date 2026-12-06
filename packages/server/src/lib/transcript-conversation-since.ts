@@ -64,27 +64,30 @@ export interface TranscriptSinceIo {
   readTail(file: string, maxBytes: number): TranscriptTail;
 }
 
+/** ファイルの末尾 maxBytes だけ読む。先頭まで届かなければ truncated (transcript-last-reply.ts も使う) */
+export function readFileTail(file: string, maxBytes: number): TranscriptTail {
+  const fd = fs.openSync(file, "r");
+  try {
+    const size = fs.fstatSync(fd).size;
+    const start = Math.max(0, size - maxBytes);
+    const buffer = Buffer.alloc(size - start);
+    const read = fs.readSync(fd, buffer, 0, buffer.length, start);
+    return {
+      text: buffer.toString("utf-8", 0, read),
+      truncated: start > 0,
+    };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 const defaultIo: TranscriptSinceIo = {
   pickLatestJsonl,
   statFile: file => {
     const stat = fs.statSync(file);
     return { size: stat.size, mtimeMs: stat.mtimeMs };
   },
-  readTail: (file, maxBytes) => {
-    const fd = fs.openSync(file, "r");
-    try {
-      const size = fs.fstatSync(fd).size;
-      const start = Math.max(0, size - maxBytes);
-      const buffer = Buffer.alloc(size - start);
-      const read = fs.readSync(fd, buffer, 0, buffer.length, start);
-      return {
-        text: buffer.toString("utf-8", 0, read),
-        truncated: start > 0,
-      };
-    } finally {
-      fs.closeSync(fd);
-    }
-  },
+  readTail: readFileTail,
 };
 
 interface MemoEntry {

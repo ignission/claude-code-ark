@@ -900,6 +900,8 @@ export async function startServer(
             null;
           const pr = prStatusCollector?.get(session.id) ?? null;
           const firstPrompt = db.getFirstPrompt(session.id);
+          // 読めなくても task_list 全体は失敗させない (readLastReply は throw しない)
+          const lastReply = sessionOrchestrator.readLastReply(session.id);
           return {
             name: path.basename(session.worktreePath),
             repoPath: session.repoPath ?? null,
@@ -926,6 +928,8 @@ export async function startServer(
                   message: describeFirstPrompt(firstPrompt),
                 }
               : null,
+            lastReply: lastReply.reply,
+            lastReplyMissing: lastReply.reply ? null : lastReply.reason,
           };
         })
       );

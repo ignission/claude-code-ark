@@ -5,7 +5,8 @@
  * 公開する **Streamable HTTP MCP server** を 127.0.0.1 に公開する。
  * 分岐TODOの todo_add / todo_list も同じサーバーで公開する（完了・削除のツールは持たない）。
  * 子タスクを別の worktree に起こす task_start と、起こした子の今の状態を読む task_list も
- * 同じサーバーで公開する（実装は task-start.ts。子の状態を親へ届ける経路は持たず、親が呼んだときだけ返す）。
+ * 同じサーバーで公開する（実装は task-start.ts。子の状態と最後の返事は、親が呼んだときだけ返す。
+ * 親へ届ける経路は持たない。最後の返事の定義と理由は transcript-last-reply.ts）。
  * 次の一手の next_actions も同じサーバーで公開する。サーバーは入力を検証して受け取るだけで、
  * 何も保持も配信もしない。画面は JSONL に残った tool_use の入力から選択肢を出す
  * (web の next-actions.ts)。会話の情報源を JSONL だけにしておけば、リロード、Ark の再起動、
@@ -35,6 +36,10 @@ import type {
   FirstPromptNotSentReason,
   FirstPromptState,
 } from "./task-start.js";
+import type {
+  LastReply,
+  LastReplyMissingReason,
+} from "./transcript-last-reply.js";
 
 /** text content だけの CallToolResult を生成するヘルパー */
 function textResult(text: string) {
@@ -69,7 +74,7 @@ export interface TaskStartToolInput {
   repo?: string;
 }
 
-/** task_list が返す子 1 件。どれも Ark の一覧に出ている値で、会話の中身は含めない */
+/** task_list が返す子 1 件。Ark の一覧に出ている値と、子の最後の返事 */
 export interface TaskListItem {
   /** 子の worktree のディレクトリ名 */
   name: string;
@@ -99,6 +104,10 @@ export interface TaskListItem {
     reason: FirstPromptNotSentReason | null;
     message: string;
   } | null;
+  /** 子の最後の返事 (定義は transcript-last-reply.ts)。取れなければ null */
+  lastReply: LastReply | null;
+  /** lastReply が null の理由 (取れたときは null) */
+  lastReplyMissing: LastReplyMissingReason | null;
 }
 
 /** Bridge の状態を、一覧のセクションと同じ 3 区分に寄せる (web の status-tone.ts と同じ分け方) */
@@ -225,7 +234,7 @@ export async function handleTodoList(
   };
 }
 
-/** task_start の純ロジック。子の結果は返さない (親は待たない。見るのは Ark の一覧) */
+/** task_start の純ロジック。子を待たない (子の返事は、親が task_list で読む) */
 export async function handleTaskStart(
   deps: Pick<BoardMcpDeps, "startTask">,
   worktreePath: string,
@@ -238,7 +247,7 @@ export async function handleTaskStart(
   }
 }
 
-/** task_list の純ロジック。親が自分で呼んだときだけ返す (子の状態をセッションへ配ることはしない) */
+/** task_list の純ロジック。親が自分で呼んだときだけ返す (子の状態や返事をセッションへ配ることはしない) */
 export async function handleTaskList(
   deps: Pick<BoardMcpDeps, "listTasks">,
   worktreePath: string
@@ -363,7 +372,7 @@ export function createBoardMcpServer(
         "starts an Ark session, waits for it to start, and sends prompt as the first message. The child appears as its own row in Ark's list. " +
         "If the session is slow to start, this tool returns before the message is sent with firstPrompt: pending, and Ark keeps waiting and sends it once (do not send it yourself and do not call task_start again; check firstPrompt in task_list). " +
         "By default the worktree is created in the caller's repository; pass repo to start the task in another repository. " +
-        "The child's result is not returned, and this tool does not wait for it (the user watches the progress in Ark; call task_list when you need the current state of your children). " +
+        "This tool does not wait for the child. To learn what the child said, call task_list: it returns each child's last reply, so you do not need to ask the child in prompt to report back or send you a message when done. " +
         "Returns the new worktree's path and branch name, and the state of the first message (firstPrompt: sent, pending, or not_sent with the reason in message; promptSent is true only when sent).",
       inputSchema: {
         name: z
@@ -416,7 +425,11 @@ export function createBoardMcpServer(
         "Also returns the repository, the worktree path, the branch, and the pull request with its checks when one exists. " +
         "firstPrompt tells whether the first message given to task_start reached the child: sent, pending (Ark is still waiting for the session to start and will send it), or not_sent with a reason " +
         "(already_started means a conversation had already begun, so Ark did not send it to avoid a duplicate; interrupted means Ark restarted before sending). It is null for a child without a record. " +
-        "It does not return what the child said or did; read the child's worktree or its pull request for that. Ark never reports a child's progress to you on its own, so call this when the user asks how a task is going.",
+        "lastReply is the text of the child's latest assistant message from its transcript (thinking and tool calls excluded; long text keeps its head and tail with the middle omitted, truncated: true, length is the original length; at is its timestamp). " +
+        "followedBy tells where that text stands: nothing (the last thing the child said, e.g. its final answer for the turn), tool_use (the child kept working after saying it, so it may be a progress note), or user_message (the child received a new message after it, so it is the reply to an earlier one). " +
+        "pendingQuestion lists the questions and option labels of an AskUserQuestion the child is waiting on, if any. " +
+        "lastReply is null when unavailable, with lastReplyMissing: no_transcript (no message received yet), no_reply (no reply yet, including right after /clear), not_in_tail, or unreadable. " +
+        "Ark never reports a child's progress to you on its own; call this when you or the user want to know how a task is going or what a child answered.",
       inputSchema: {},
     },
     async () => {
