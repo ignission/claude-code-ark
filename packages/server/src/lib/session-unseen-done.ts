@@ -24,6 +24,12 @@
  * - その周回の状態の判定がhookの記録を採った (bridge-collector.tsのhookAdopted)。記録は、
  *   CLIの状態ファイルと食い違って捨てられた後もメモリに残る。--settingsを読まずに手で
  *   起動し直したclaudeの古いStopで、印が付かなくならないように
+ * - Stopのあと、状態が作業中 (TOOL / THINK / AWAITING) になった周回が無い。Stopの記録が
+ *   残ったまま作業中に見えるのは、hookを経ずに次のターンが始まったとき
+ *   (UserPromptSubmitのPOSTを落とした。hookは `|| true` で失敗を握りつぶす)。そのまま道具を
+ *   使わずにEscで止まると、次のhookが1件も来ず、古いStopで新しい会話を見落とす。作業中を見た
+ *   周回で古いStopを捨てる (hookStopForPreview)。誰もpreviewsを読んでいない間に始まって
+ *   終わったターンは見えないが、Escで止めた人は画面の前にいる
  * - Stopの時点で裏に残った作業 (backgroundTasks) が0。裏の作業が残るStopは「止まったが、まだ
  *   終わっていない」なので、hookでは決めない。CLIの状態ファイルを読める環境では、裏の作業が
  *   動くあいだ状態がbusyに格上げされて1で落ち、終わってIDLEに戻ると3で付く。読めない環境
@@ -82,6 +88,30 @@ export function hookStopRecordOf(
     stoppedAt: entry.stoppedAt,
     backgroundTasks: entry.backgroundTasks,
   };
+}
+
+/** Stopの記録を捨てる作業中の状態 */
+function isWorkingStatus(status: BridgeSessionStatus): boolean {
+  return status === "TOOL" || status === "THINK" || status === "AWAITING";
+}
+
+export interface HookStopStore {
+  get(sessionId: string): HookStatusEntry | null;
+  dropStopOnNewTurn(sessionId: string): void;
+}
+
+/**
+ * previewsの1周回で、isUnseenDoneに渡すStopの記録を決める。
+ * 作業中を見たら古いStopを捨て、その周回で状態の判定がhookの記録を採ったときだけ返す
+ */
+export function hookStopForPreview(
+  store: HookStopStore,
+  sessionId: string,
+  bridgeStatus: BridgeSessionStatus,
+  hookAdopted: boolean
+): HookStopRecord | null {
+  if (isWorkingStatus(bridgeStatus)) store.dropStopOnNewTurn(sessionId);
+  return hookAdopted ? hookStopRecordOf(store.get(sessionId)) : null;
 }
 
 export interface UnseenDoneInput {

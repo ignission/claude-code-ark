@@ -39,7 +39,7 @@ import {
 } from "./session-resume.js";
 import {
   type HookStopRecord,
-  hookStopRecordOf,
+  hookStopForPreview,
 } from "./session-unseen-done.js";
 import { type TmuxSession, tmuxManager } from "./tmux-manager.js";
 import {
@@ -1213,7 +1213,6 @@ export class SessionOrchestrator extends EventEmitter {
       //
       // 状態の正本は Claude Code の hook (session-hook-status.ts)。画面の判定は、
       // hook がまだ来ていないか、状態ファイルが hook の主張を崩したときの予備
-      const hookEntry = sessionHookStatusStore.get(session.id);
       const { status: bridgeStatus, hookAdopted } = analyzeBridgeStatus(
         raw,
         session.status === "stopped",
@@ -1225,15 +1224,20 @@ export class SessionOrchestrator extends EventEmitter {
             cliRecord?.sessionId ?? null
           ),
         {
-          entry: hookEntry,
+          entry: sessionHookStatusStore.get(session.id),
           cliRecord,
           cliSupported: process.platform === "linux",
           now: Date.now(),
         }
       );
       // 「終わったが、まだ見ていない」に渡す Stop の記録 (session-unseen-done.ts)。
-      // この周回で hook の記録を採ったときだけ渡す
-      const hookStop = hookAdopted ? hookStopRecordOf(hookEntry) : null;
+      // この周回で hook の記録を採ったときだけ渡す。作業中を見たら古い Stop を捨てる
+      const hookStop = hookStopForPreview(
+        sessionHookStatusStore,
+        session.id,
+        bridgeStatus,
+        hookAdopted
+      );
       const allLines = stripAnsi(raw)
         .split("\n")
         .map(line => line.trim())

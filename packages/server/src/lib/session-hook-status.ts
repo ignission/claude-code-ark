@@ -372,6 +372,17 @@ export class SessionHookStatusStore {
     return this.entries.get(sessionId)?.stoppedAt ?? null;
   }
 
+  /**
+   * hook を経ずに始まったターンを見たとき、前のターンの Stop の時刻を捨てる。
+   * 裏の作業が残る Stop は、裏の作業で作業中に見えるので捨てない。
+   * 決まりは `session-unseen-done.ts` の `hookStopForPreview`
+   */
+  dropStopOnNewTurn(sessionId: string): void {
+    const entry = this.entries.get(sessionId);
+    if (!entry || entry.stoppedAt === null || entry.backgroundTasks > 0) return;
+    this.entries.set(sessionId, { ...entry, stoppedAt: null });
+  }
+
   /** 生きているセッション以外の記録を捨てる (停止・再起動で id が消えたもの) */
   retainOnly(sessionIds: Iterable<string>): void {
     const alive = new Set(sessionIds);
