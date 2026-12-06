@@ -10,26 +10,24 @@
  * 遷移を見張って記録するのではなく、読むたびに求める。判定はここ (isUnseenDone) 1か所に寄せる。
  *
  * 1. いまの状態がIDLEかERRでなければ付けない
- * 2. Claude CodeのStop hookの記録があれば、それで決める: Stop (StopFailure) を受けた時刻が
- *    人が最後に見た時刻 (seen_at) より後なら付ける。transcriptは読まない
- * 3. 記録が無ければ、会話の記録で決める: seen_atより後に会話のレコードがJSONL transcriptにあれば付ける
+ * 2. Claude CodeのStop hookの記録があり、Stop (StopFailure) を受けた時刻が人が最後に見た時刻
+ *    (seen_at) より後なら付ける。transcriptは読まない
+ * 3. それ以外は会話の記録で決める: seen_atより後に会話のレコードがJSONL transcriptにあれば付ける
  *
- * hookで決めるのは、Stopが1つのターンの終わりをそのまま指すため。会話の記録だけでは、
- * ターンが終わったかを状態 (画面とCLIの状態ファイル) から推すしかない。
+ * Stopがseen_at以前でも、2で「付けない」と決めずに3へ進む。Stopより後に会話のレコードが
+ * あるのは、hookを経ずに次のターンが始まったときだけだから。通常のターンでは、最後の
+ * assistantのレコードを書いてからStop hookが走り、そのあとはsystemのレコード
+ * (stop_hook_summary / turn_duration) しか書かれない (実データ)。hookのPOSTは `|| true` で
+ * 失敗を握りつぶすので、UserPromptSubmitを落として始まったターンを道具の前にEscで止めると、
+ * 次のhookが1件も来ないまま古いStopが残る。2で打ち切ると、この新しい会話を見落とす。
  *
- * 2に入るのは、次のすべてを満たすときだけ。それ以外は3に戻す
+ * 2に入るのは、次のすべてを満たすときだけ
  *
  * - 記録にStopの時刻がある。次のターンが始まればnullに戻る (session-hook-status.tsの
  *   getStoppedAt)。Escの中断ではStopが来ないので、作業中の記録のまま止まる。これも3で拾う
  * - その周回の状態の判定がhookの記録を採った (bridge-collector.tsのhookAdopted)。記録は、
  *   CLIの状態ファイルと食い違って捨てられた後もメモリに残る。--settingsを読まずに手で
- *   起動し直したclaudeの古いStopで、印が付かなくならないように
- * - Stopのあと、状態が作業中 (TOOL / THINK / AWAITING) になった周回が無い。Stopの記録が
- *   残ったまま作業中に見えるのは、hookを経ずに次のターンが始まったとき
- *   (UserPromptSubmitのPOSTを落とした。hookは `|| true` で失敗を握りつぶす)。そのまま道具を
- *   使わずにEscで止まると、次のhookが1件も来ず、古いStopで新しい会話を見落とす。作業中を見た
- *   周回で古いStopを捨てる (hookStopForPreview)。誰もpreviewsを読んでいない間に始まって
- *   終わったターンは見えないが、Escで止めた人は画面の前にいる
+ *   起動し直したclaudeでは、hookの記録を判定に使わない
  * - Stopの時点で裏に残った作業 (backgroundTasks) が0。裏の作業が残るStopは「止まったが、まだ
  *   終わっていない」なので、hookでは決めない。CLIの状態ファイルを読める環境では、裏の作業が
  *   動くあいだ状態がbusyに格上げされて1で落ち、終わってIDLEに戻ると3で付く。読めない環境
@@ -90,30 +88,6 @@ export function hookStopRecordOf(
   };
 }
 
-/** Stopの記録を捨てる作業中の状態 */
-function isWorkingStatus(status: BridgeSessionStatus): boolean {
-  return status === "TOOL" || status === "THINK" || status === "AWAITING";
-}
-
-export interface HookStopStore {
-  get(sessionId: string): HookStatusEntry | null;
-  dropStopOnNewTurn(sessionId: string): void;
-}
-
-/**
- * previewsの1周回で、isUnseenDoneに渡すStopの記録を決める。
- * 作業中を見たら古いStopを捨て、その周回で状態の判定がhookの記録を採ったときだけ返す
- */
-export function hookStopForPreview(
-  store: HookStopStore,
-  sessionId: string,
-  bridgeStatus: BridgeSessionStatus,
-  hookAdopted: boolean
-): HookStopRecord | null {
-  if (isWorkingStatus(bridgeStatus)) store.dropStopOnNewTurn(sessionId);
-  return hookAdopted ? hookStopRecordOf(store.get(sessionId)) : null;
-}
-
 export interface UnseenDoneInput {
   bridgeStatus: BridgeSessionStatus;
   /** その周回の状態の判定がhookの記録を採ったときだけ渡すStopの記録。無ければnull */
@@ -132,7 +106,9 @@ export function isUnseenDone(input: UnseenDoneInput): boolean {
   // 記録が無い行はupsertSessionを通っていない古い行だけ。見たものとして扱う
   if (input.seenAt === null) return false;
   const stop = input.hookStop;
-  if (stop && stop.backgroundTasks === 0) return stop.stoppedAt > input.seenAt;
+  if (stop && stop.backgroundTasks === 0 && stop.stoppedAt > input.seenAt) {
+    return true;
+  }
   if (input.lastUpdatedAt === null || input.lastUpdatedAt <= input.seenAt) {
     return false;
   }

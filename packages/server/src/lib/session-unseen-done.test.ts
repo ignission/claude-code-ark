@@ -8,7 +8,6 @@ import {
 import {
   type HookStopRecord,
   handleSessionSeen,
-  hookStopForPreview,
   hookStopRecordOf,
   isUnseenDone,
   resolveUnseenDone,
@@ -209,12 +208,20 @@ describe("Stop hookの記録による判定", () => {
     expect(read).toBe(false);
   });
 
-  it("Stopが見た時刻以前なら、見たあとに会話のレコードがあっても付けない", () => {
+  it("Stopが見た時刻以前なら、会話の記録で決める", () => {
+    const stale = { stoppedAt: 900, backgroundTasks: 0 };
     expect(
       isUnseenDone({
         ...base,
-        hookStop: { stoppedAt: 900, backgroundTasks: 0 },
+        hookStop: stale,
         hasConversationSince: () => true,
+      })
+    ).toBe(true);
+    expect(
+      isUnseenDone({
+        ...base,
+        hookStop: stale,
+        hasConversationSince: () => false,
       })
     ).toBe(false);
   });
@@ -350,31 +357,11 @@ describe("hookあり / hookなし / 再起動 / 裏の作業", () => {
     store.apply("s1", ev("Stop"), 1_200);
     setNow(1_300);
     handleSessionSeen({ sessionId: "s1" }, deps);
-    // 次のターンはUserPromptSubmitのPOSTを落として始まった。状態ファイルのbusyで作業中に見える
+    // 次のターンはUserPromptSubmitのPOSTを落として始まり、道具の前にEscで止まった。
+    // hookは1件も来ず、記録は古いStopのidleのまま採られる
     conversationAt.push(2_000);
-    expect(
-      unseen("THINK", 2_000, hookStopForPreview(store, "s1", "THINK", true))
-    ).toBe(false);
-    // 道具を使う前にEscで止めた。hookは1件も来ず、記録はidleのまま採られる
-    expect(
-      unseen("IDLE", 2_000, hookStopForPreview(store, "s1", "IDLE", true))
-    ).toBe(true);
-  });
-
-  it("作業中を見ていなければStopの記録を返し、採らなかった周回ではnull", () => {
-    const store = new SessionHookStatusStore();
-    store.apply("s1", ev("Stop"), 1_200);
-    expect(hookStopForPreview(store, "s1", "IDLE", true)?.stoppedAt).toBe(
-      1_200
-    );
-    expect(hookStopForPreview(store, "s1", "IDLE", false)).toBeNull();
-  });
-
-  it("裏の作業が残るStopは、作業中に見えても捨てない", () => {
-    const store = new SessionHookStatusStore();
-    store.apply("s1", ev("Stop", { backgroundTasks: 1 }), 1_200);
-    hookStopForPreview(store, "s1", "TOOL", true);
-    expect(store.getStoppedAt("s1")).toBe(1_200);
+    expect(stopOf(store)?.stoppedAt).toBe(1_200);
+    expect(unseen("IDLE", 2_000, stopOf(store))).toBe(true);
   });
 
   it("裏の作業が残るStopでは、作業中の間は付かず、IDLEに戻ると会話の記録で付く", () => {
