@@ -180,7 +180,7 @@ function ev(
     toolName: null,
     agentId: null,
     source: null,
-    backgroundTasks: 0,
+    backgroundAgents: 0,
     ...extra,
   };
 }
@@ -197,7 +197,7 @@ describe("Stop hookの記録による判定", () => {
     expect(
       isUnseenDone({
         ...base,
-        hookStop: { stoppedAt: 2_000, backgroundTasks: 0 },
+        hookStop: { stoppedAt: 2_000, backgroundAgents: 0 },
         lastUpdatedAt: null,
         hasConversationSince: () => {
           read = true;
@@ -209,7 +209,7 @@ describe("Stop hookの記録による判定", () => {
   });
 
   it("Stopが見た時刻以前なら、会話の記録で決める", () => {
-    const stale = { stoppedAt: 900, backgroundTasks: 0 };
+    const stale = { stoppedAt: 900, backgroundAgents: 0 };
     expect(
       isUnseenDone({
         ...base,
@@ -237,7 +237,7 @@ describe("Stop hookの記録による判定", () => {
         isUnseenDone({
           ...base,
           bridgeStatus,
-          hookStop: { stoppedAt: 2_000, backgroundTasks: 0 },
+          hookStop: { stoppedAt: 2_000, backgroundAgents: 0 },
           hasConversationSince: () => true,
         })
       ).toBe(false);
@@ -249,7 +249,7 @@ describe("Stop hookの記録による判定", () => {
       isUnseenDone({
         ...base,
         seenAt: null,
-        hookStop: { stoppedAt: 2_000, backgroundTasks: 0 },
+        hookStop: { stoppedAt: 2_000, backgroundAgents: 0 },
         hasConversationSince: () => true,
       })
     ).toBe(false);
@@ -261,10 +261,10 @@ describe("hookの記録とStopの記録", () => {
     const store = new SessionHookStatusStore();
     store.apply("s1", ev("UserPromptSubmit"), 1_500);
     expect(hookStopRecordOf(store.get("s1"))).toBeNull();
-    store.apply("s1", ev("Stop", { backgroundTasks: 1 }), 2_000);
+    store.apply("s1", ev("Stop", { backgroundAgents: 1 }), 2_000);
     expect(hookStopRecordOf(store.get("s1"))).toEqual({
       stoppedAt: 2_000,
-      backgroundTasks: 1,
+      backgroundAgents: 1,
     });
     store.apply("s1", ev("UserPromptSubmit"), 3_000);
     expect(hookStopRecordOf(store.get("s1"))).toBeNull();
@@ -364,21 +364,34 @@ describe("hookあり / hookなし / 再起動 / 裏の作業", () => {
     expect(unseen("IDLE", 2_000, stopOf(store))).toBe(true);
   });
 
-  it("裏の作業が残るStopでは、作業中の間は付かず、IDLEに戻ると会話の記録で付く", () => {
-    const { unseen } = make([1_500, 2_000]);
+  it("裏のサブエージェントが残るStop: 作業中の間は付かず、本体が起こされて裏の作業の無いStopが来たら付く", () => {
+    const { conversationAt, unseen } = make([1_500, 2_000]);
     const store = new SessionHookStatusStore();
     store.apply("s1", ev("UserPromptSubmit"), 1_500);
-    store.apply("s1", ev("Stop", { backgroundTasks: 1 }), 2_000);
-    // 状態ファイルのbusyで作業中に格上げされている間
+    store.apply("s1", ev("Stop", { backgroundAgents: 1 }), 2_000);
+    // hookが作業中 (TOOL) を出している間 (session-hook-status.tsのbackground)
     expect(unseen("TOOL", 2_000, stopOf(store))).toBe(false);
-    // 裏の作業が終わってIDLEに戻った
+    // 裏の作業が終わり、本体が起こされて次のターンを終えた
+    store.apply("s1", ev("UserPromptSubmit"), 40_000);
+    expect(unseen("THINK", 40_000, stopOf(store))).toBe(false);
+    conversationAt.push(41_000);
+    store.apply("s1", ev("Stop"), 41_000);
+    expect(unseen("IDLE", 41_000, stopOf(store))).toBe(true);
+  });
+
+  it("裏のサブエージェントが残るStopで画面がhookを否定したとき (/procの無い環境) は、会話の記録で決める", () => {
+    const { unseen } = make([1_500, 2_000]);
+    const store = new SessionHookStatusStore();
+    store.apply("s1", ev("Stop", { backgroundAgents: 1 }), 2_000);
+    // hookの記録を採らない周回なので呼び出し側はnullを渡す。渡されても2には入らない
+    expect(unseen("IDLE", 2_500, null)).toBe(true);
     expect(unseen("IDLE", 2_500, stopOf(store))).toBe(true);
   });
 
-  it("裏の作業が残るStopでも、会話の記録が無ければ付かない", () => {
+  it("裏のサブエージェントが残るStopでも、会話の記録が無ければ付かない", () => {
     const { unseen } = make();
     const store = new SessionHookStatusStore();
-    store.apply("s1", ev("Stop", { backgroundTasks: 1 }), 2_000);
+    store.apply("s1", ev("Stop", { backgroundAgents: 1 }), 2_000);
     expect(unseen("IDLE", 2_000, stopOf(store))).toBe(false);
   });
 });

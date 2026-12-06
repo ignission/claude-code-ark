@@ -345,7 +345,7 @@ describe("bridge-collector - /clear 直後を待機にする", () => {
       updatedAt: 10_000,
     };
     const hook = (
-      activity: "thinking" | "tool" | "awaiting" | "idle",
+      activity: "thinking" | "tool" | "awaiting" | "idle" | "background",
       cliRecord: typeof record | null = record
     ) => ({
       entry: {
@@ -353,7 +353,7 @@ describe("bridge-collector - /clear 直後を待機にする", () => {
         at: 10_000,
         claudeSessionId: "c1",
         stoppedAt: null,
-        backgroundTasks: 0,
+        backgroundAgents: 0,
       },
       cliRecord,
       cliSupported: true,
@@ -419,6 +419,29 @@ describe("bridge-collector - /clear 直後を待機にする", () => {
         hook("awaiting")
       ).status
     ).toBe("STOP");
+    // 裏のサブエージェントが残る Stop: 状態ファイルが idle、画面が入力待ちでも作業中
+    expect(
+      analyzeBridgeStatus(
+        AFTER_CLEAR_SCREEN,
+        false,
+        "idle",
+        () => "has-conversation",
+        {
+          ...hook("background", {
+            ...record,
+            state: "idle",
+            updatedAt: 10_050,
+          }),
+          entry: {
+            activity: "background",
+            at: 10_000,
+            claudeSessionId: "c1",
+            stoppedAt: 10_000,
+            backgroundAgents: 1,
+          },
+        }
+      )
+    ).toMatchObject({ status: "TOOL", hookAdopted: true });
     // hookAdopted: hook の記録を採ったかどうか (session-unseen-done.ts が Stop の記録を使う門)
     expect(
       analyzeBridgeStatus(

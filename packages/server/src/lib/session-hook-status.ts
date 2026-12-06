@@ -41,7 +41,7 @@
  * | PreToolUse | tool (AskUserQuestion だけ awaiting) |
  * | PermissionRequest | awaiting |
  * | PostToolUse / PostToolUseFailure | thinking |
- * | Stop / StopFailure | idle。`stoppedAt` を記録する |
+ * | Stop / StopFailure | idle (裏のサブエージェントが残れば background)。`stoppedAt` を記録する |
  *
  * サブエージェントのイベント (`agent_id` 付き) は、許可と質問 (awaiting) だけを採る。
  * 道具の実行まで採ると、本体が止まったあとに裏で動くサブエージェントが状態を
@@ -71,8 +71,10 @@
  * - hook は作業中 / 待ち、状態ファイルは `idle` → hook を捨てて画面判定へ
  * - hook は awaiting、状態ファイルは `busy` → 作業中 (許可された)
  * - hook は awaiting 以外、状態ファイルは `waiting` → awaiting (hook を取りこぼした)
- * - hook は idle、状態ファイルは `busy` → 作業中 (`cliStateForMerge`。裏のサブ
- *   エージェントや、UserPromptSubmit を経ずに始まったターン)
+ * - hook は idle、状態ファイルは `busy` → 作業中 (`cliStateForMerge`。UserPromptSubmit を
+ *   経ずに始まったターン)
+ * - hook は background (下の「裏のサブエージェント」) → 状態ファイルの `idle` では否定しない。
+ *   `waiting` なら awaiting
  * - 状態ファイルが読めない (claude が死んだ、古い CLI) → hook を捨てる
  * - 状態ファイルの会話 id が hook のものと違う (hook の無い claude を手で起動した)
  *   → hook を捨てる
@@ -86,10 +88,29 @@
  * 記録はメモリにだけ持つ。サーバーを再起動すると消え、次の hook が来るまでは
  * 画面判定に戻る。
  *
+ * ## 裏のサブエージェント (background)
+ *
+ * Agent ツールを run_in_background で使うと、本体は返事を書いて Stop し、サブエージェントは
+ * 裏で動き続ける。Stop の stdin の `background_tasks` に、そのとき裏に残る作業が並ぶ
+ * (`{type: "subagent", status: "running", id, description, agent_type}`。2.1.337 で実測)。
+ * 裏の作業が終わるか、ユーザーが止める (エージェントの一覧で x) と、本体が起こされて
+ * UserPromptSubmit から次のターンが始まり、裏の作業の無い Stop が来る (どちらも実測)。
+ *
+ * - `background_tasks` のうち、動いているサブエージェント (`type: "subagent"`) だけを数えて
+ *   `backgroundAgents` に持つ。裏のシェル (`type: "shell"`) は数えない。dev server のように
+ *   終わらないシェルがあり、数えると作業中に張り付く
+ * - `backgroundAgents` が 0 でない Stop は background にし、状態は作業中 (TOOL) を出す。
+ *   裏で動くあいだ、CLI の状態ファイルは idle になることも busy のまま更新時刻が止まる
+ *   こともある (どちらも実測) ので、状態ファイルの idle では否定しない。画面も入力待ちに
+ *   見えるが、`/proc` のある環境では画面では否定しない
+ * - 逃げ道: claude が落ちれば状態ファイルの生存確認で記録が無くなり、hook を捨てる
+ *   (下の否定の決まりのまま)。`/proc` の無い環境では画面が入力待ちのまま `SCREEN_STALE_MS`
+ *   過ぎると画面判定へ戻り、hook を使う前と同じ表示になる
+ *
  * ## 「終わった」
  *
- * Stop / StopFailure の時刻を `stoppedAt` に持つ (`getStoppedAt`)。`backgroundTasks` は
- * Stop の時点で裏に残っていた作業の数で、0 でなければ「止まったが、まだ終わっていない」。
+ * Stop / StopFailure の時刻を `stoppedAt` に持つ (`getStoppedAt`)。`backgroundAgents` が
+ * 0 でなければ「止まったが、まだ終わっていない」。
  * セッション一覧の「終わったがまだ見ていない」はこの 2 つで決める
  * (使い方の決まりは `session-unseen-done.ts`)。
  */
@@ -121,7 +142,13 @@ export const SESSION_HOOK_EVENTS = [
 /** `/proc` の無い環境で、画面が hook を否定するまでの時間 */
 export const SCREEN_STALE_MS = 10_000;
 
-export type HookActivity = "thinking" | "tool" | "awaiting" | "idle";
+export type HookActivity =
+  | "thinking"
+  | "tool"
+  | "awaiting"
+  | "idle"
+  /** 本体は Stop したが、裏のサブエージェントが動いている */
+  | "background";
 
 export interface HookStatusEntry {
   activity: HookActivity;
@@ -131,8 +158,8 @@ export interface HookStatusEntry {
   claudeSessionId: string | null;
   /** Stop / StopFailure を受けた時刻。次のターンが始まれば null */
   stoppedAt: number | null;
-  /** Stop の時点で裏に残っていた作業の数 */
-  backgroundTasks: number;
+  /** Stop の時点で裏に残っていたサブエージェントの数 (冒頭の「裏のサブエージェント」) */
+  backgroundAgents: number;
 }
 
 /** hook の stdin のうち、状態の判定に使う欄だけ */
@@ -144,7 +171,19 @@ export interface SessionHookEvent {
   agentId: string | null;
   /** SessionStart の source */
   source: string | null;
-  backgroundTasks: number;
+  backgroundAgents: number;
+}
+
+/** `background_tasks` のうち、動いているサブエージェントの数 */
+function countBackgroundAgents(tasks: unknown): number {
+  if (!Array.isArray(tasks)) return 0;
+  return tasks.filter(task => {
+    if (typeof task !== "object" || task === null) return false;
+    const { type, status } = task as Record<string, unknown>;
+    return (
+      type === "subagent" && (status === undefined || status === "running")
+    );
+  }).length;
 }
 
 function str(value: unknown): string | null {
@@ -166,9 +205,7 @@ export function parseSessionHookPayload(
     toolName: str(json.tool_name),
     agentId: str(json.agent_id),
     source: str(json.source),
-    backgroundTasks: Array.isArray(json.background_tasks)
-      ? json.background_tasks.length
-      : 0,
+    backgroundAgents: countBackgroundAgents(json.background_tasks),
   };
 }
 
@@ -217,7 +254,7 @@ export function applySessionHookEvent(
     at: now,
     claudeSessionId: ev.claudeSessionId ?? prev?.claudeSessionId ?? null,
     stoppedAt: null,
-    backgroundTasks: 0,
+    backgroundAgents: 0,
     ...extra,
   });
 
@@ -245,9 +282,9 @@ export function applySessionHookEvent(
       return next("thinking");
     case "Stop":
     case "StopFailure":
-      return next("idle", {
+      return next(ev.backgroundAgents > 0 ? "background" : "idle", {
         stoppedAt: now,
-        backgroundTasks: ev.backgroundTasks,
+        backgroundAgents: ev.backgroundAgents,
       });
     default:
       return prev;
@@ -259,6 +296,7 @@ const ACTIVITY_STATUS: Record<HookActivity, BridgeSessionStatus> = {
   tool: "TOOL",
   awaiting: "AWAITING",
   idle: "IDLE",
+  background: "TOOL",
 };
 
 export interface HookStatusInput {
@@ -296,6 +334,11 @@ export function resolveHookStatus(
       entry.claudeSessionId !== cliRecord.sessionId
     )
       return null;
+    if (entry.activity === "background") {
+      return cliRecord.state === "waiting" && cliRecord.updatedAt > entry.at
+        ? "AWAITING"
+        : claimed;
+    }
     if (cliRecord.updatedAt > entry.at) {
       if (working && cliRecord.state === "idle") return null;
       if (cliRecord.state === "busy" && entry.activity === "awaiting")
@@ -322,11 +365,10 @@ export function resolveHookStatus(
  * hook の記録を返したあと、CLI の busy による格上げ (`mergeCliSessionState`) に
  * 渡してよい状態を返す。
  *
- * 裏に作業を残さずに Stop したあとの古い busy (Stop より前に書かれたもの) では
- * 格上げしない。状態ファイルは Stop の直後に idle へ変わるが、その間の 1 tick だけ
- * 作業中に見えるのを避ける。裏に作業が残っている Stop では格上げする。裏で
- * サブエージェントが動くあいだ、状態ファイルは busy のまま更新時刻がターンの
- * 開始から進まない (2.1.337 で実測) ので、時刻では新旧を見分けられない。
+ * hook が idle (裏のサブエージェントを残さずに Stop した) のとき、Stop より前に書かれた
+ * 古い busy では格上げしない。状態ファイルは Stop の直後に idle へ変わるが、その間の
+ * 1 tick だけ作業中に見えるのを避ける。裏のサブエージェントが残る Stop は background で、
+ * hook が作業中を出すので、ここの格上げに頼らない。
  */
 export function cliStateForMerge(
   hookStatus: BridgeSessionStatus | null,
@@ -334,12 +376,7 @@ export function cliStateForMerge(
   cliRecord: Pick<CliSessionRecord, "state" | "updatedAt"> | null
 ): CliSessionRecord["state"] | null {
   if (!cliRecord) return null;
-  if (
-    hookStatus === "IDLE" &&
-    entry &&
-    entry.backgroundTasks === 0 &&
-    cliRecord.updatedAt <= entry.at
-  )
+  if (hookStatus === "IDLE" && entry && cliRecord.updatedAt <= entry.at)
     return null;
   return cliRecord.state;
 }

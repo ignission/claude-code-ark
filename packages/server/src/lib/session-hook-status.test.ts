@@ -25,7 +25,7 @@ function ev(
     toolName: null,
     agentId: null,
     source: null,
-    backgroundTasks: 0,
+    backgroundAgents: 0,
     ...extra,
   };
 }
@@ -61,8 +61,33 @@ describe("parseSessionHookPayload", () => {
       toolName: null,
       agentId: null,
       source: null,
-      backgroundTasks: 1,
+      backgroundAgents: 1,
     });
+  });
+
+  it("background_tasks は動いているサブエージェントだけを数える (2.1.337 の実測の形)", () => {
+    const parsed = parseSessionHookPayload({
+      hook_event_name: "Stop",
+      background_tasks: [
+        {
+          id: "ae1c9acc1c83fd76d",
+          type: "subagent",
+          status: "running",
+          description: "sleep 40を実行",
+          agent_type: "general-purpose",
+        },
+        {
+          id: "bjwg02xj4",
+          type: "shell",
+          status: "running",
+          description: "40秒待機する (バックグラウンド)",
+          command: "sleep 40",
+        },
+        { id: "x", type: "subagent", status: "completed" },
+        null,
+      ],
+    });
+    expect(parsed?.backgroundAgents).toBe(1);
   });
 
   it("イベント名が無い・オブジェクトでなければ null", () => {
@@ -130,11 +155,22 @@ describe("applySessionHookEvent", () => {
     expect(entry).toMatchObject({ activity: "thinking", stoppedAt: null });
   });
 
-  it("Stop の時点で裏に残っていた作業の数を持つ", () => {
+  it("裏のサブエージェントが残る Stop は background にし、数を持つ", () => {
     expect(
-      run([ev("UserPromptSubmit"), ev("Stop", { backgroundTasks: 2 })])
-        ?.backgroundTasks
-    ).toBe(2);
+      run([ev("UserPromptSubmit"), ev("Stop", { backgroundAgents: 2 })])
+    ).toMatchObject({ activity: "background", backgroundAgents: 2 });
+  });
+
+  it("裏の作業が終わって本体が起こされ、裏の作業の無い Stop で idle に進む", () => {
+    const entry = run([
+      ev("UserPromptSubmit"),
+      ev("Stop", { backgroundAgents: 1 }),
+      // 裏の作業の終わり (または x で止めた) の通知で本体が起こされる
+      ev("UserPromptSubmit"),
+      ev("Stop"),
+    ]);
+    expect(entry).toMatchObject({ activity: "idle", backgroundAgents: 0 });
+    expect(entry?.stoppedAt).not.toBeNull();
   });
 
   it("/clear: SessionEnd で捨て、SessionStart(clear) で idle から始め直す", () => {
@@ -215,7 +251,7 @@ function entry(
     at,
     claudeSessionId: CLAUDE_ID,
     stoppedAt: null,
-    backgroundTasks: 0,
+    backgroundAgents: 0,
     ...extra,
   };
 }
@@ -256,6 +292,38 @@ describe("resolveHookStatus (状態ファイルを読める環境)", () => {
     expect(
       resolve({ entry: entry("idle"), cliRecord: cli("idle", 9_000) })
     ).toBe("IDLE");
+  });
+
+  describe("裏のサブエージェントが残る Stop (background)", () => {
+    const bg = entry("background", 10_000, {
+      stoppedAt: 10_000,
+      backgroundAgents: 1,
+    });
+
+    it("状態ファイルが Stop のあと idle になっても、画面が入力待ちでも作業中", () => {
+      expect(
+        resolve({ entry: bg, cliRecord: cli("idle", 10_050), screen: "IDLE" })
+      ).toBe("TOOL");
+    });
+
+    it("状態ファイルが busy のまま更新時刻が止まっていても作業中", () => {
+      expect(resolve({ entry: bg, cliRecord: cli("busy", 5_000) })).toBe(
+        "TOOL"
+      );
+    });
+
+    it("Stop より後に状態ファイルが waiting なら待ち", () => {
+      expect(resolve({ entry: bg, cliRecord: cli("waiting", 11_000) })).toBe(
+        "AWAITING"
+      );
+    });
+
+    it("claude が落ちた (状態ファイルが読めない)・会話 id が違うなら hook を捨てる", () => {
+      expect(resolve({ entry: bg, cliRecord: null })).toBeNull();
+      expect(
+        resolve({ entry: bg, cliRecord: cli("idle", 11_000, "other") })
+      ).toBeNull();
+    });
   });
 
   it("画面判定が拾えない許可の画面も、hook なら待ちと出す", () => {
@@ -369,6 +437,25 @@ describe("resolveHookStatus (/proc の無い環境)", () => {
     ).toBe("IDLE");
   });
 
+  it("background は画面が入力待ちでも、/proc のない環境では SCREEN_STALE_MS までは作業中", () => {
+    expect(
+      resolve({
+        ...base,
+        entry: entry("background", 10_000, { backgroundAgents: 1 }),
+        screen: "IDLE",
+        now: 10_000 + SCREEN_STALE_MS - 1,
+      })
+    ).toBe("TOOL");
+    expect(
+      resolve({
+        ...base,
+        entry: entry("background", 10_000, { backgroundAgents: 1 }),
+        screen: "IDLE",
+        now: 10_000 + SCREEN_STALE_MS + 1,
+      })
+    ).toBeNull();
+  });
+
   it("awaiting なのに画面が作業中なら、許可されたとみて画面に合わせる", () => {
     expect(
       resolve({
@@ -386,16 +473,6 @@ describe("cliStateForMerge", () => {
     expect(
       cliStateForMerge("IDLE", entry("idle", 10_000), cli("busy", 9_000))
     ).toBeNull();
-  });
-
-  it("裏に作業を残した Stop なら、Stop より前の busy でも格上げする (更新時刻はターンの開始のまま)", () => {
-    expect(
-      cliStateForMerge(
-        "IDLE",
-        entry("idle", 10_000, { backgroundTasks: 1 }),
-        cli("busy", 5_000)
-      )
-    ).toBe("busy");
   });
 
   it("Stop より後の busy (裏のサブエージェント) では格上げする", () => {
