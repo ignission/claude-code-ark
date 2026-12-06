@@ -16,6 +16,10 @@
  *   (useGroupedWorktreeItems が積んだ順のまま)
  * - 人が手動で休止にした行 (session.restedAt がある行) は、状態に関係なく状態の札を「休止」にする。
  *   位置は動かさない。いつ外すかはサーバーが決める (server の session-rest.ts)
+ * - 終わったがまだ見ていない行 (serverのsession-unseen-done.ts) には印を付ける。区分は増やさず、
+ *   位置も動かさない (上の「状態では並べ替えない」と同じ理由)。手動で休止にした行には付けない
+ *   (休止は「今は相手をしない」と人が決めた印なので)。いま見ているセッションは呼び出し側が
+ *   unseenDoneから外して渡す (lib/attending-session.ts)
  */
 
 import type {
@@ -42,6 +46,8 @@ export interface SessionListEntry {
   manuallyRested: boolean;
   /** あなたの番 (確認待ち・問題・入力待ち) で、手動で休止にしていない行か */
   yourTurn: boolean;
+  /** 終わったが、まだ見ていない行か */
+  unseenDone: boolean;
 }
 
 export interface SessionRepoSection {
@@ -55,7 +61,9 @@ export interface SessionRepoSection {
 
 export function buildSessionEntries(
   groupedItems: Map<string, RepoGroup>,
-  statuses: Map<string, BridgeSessionStatus>
+  statuses: Map<string, BridgeSessionStatus>,
+  /** 終わったがまだ見ていないsessionId (いま見ているものは除いたもの) */
+  unseenDone: ReadonlySet<string> = new Set()
 ): SessionListEntry[] {
   const entries: SessionListEntry[] = [];
   for (const [repoPath, group] of groupedItems) {
@@ -76,6 +84,8 @@ export function buildSessionEntries(
         statusKey: manuallyRested ? "RESTED" : liveStatusKey,
         manuallyRested,
         yourTurn: !manuallyRested && presentStatus(liveStatusKey).yourTurn,
+        unseenDone:
+          !manuallyRested && session !== null && unseenDone.has(session.id),
       });
     }
   }

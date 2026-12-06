@@ -11,6 +11,8 @@
  * 行メニューはsidebarでは右クリックと `…`、cardでは `⋮` で開き、中身は同じ。
  * どの行も同じ高さに並べる。task_start で起こした子の行も字下げせず、親の名前や子の数は出さない
  * (親子の違いを一覧で見分けさせない。mainは一覧に出さないので、親はたいてい一覧にいない)。
+ * 終わったがまだ見ていない行 (entry.unseenDone) は、主ラベルを太くし、行の右に状態の色の点を出す。
+ * 札は状態のまま変えない (IDLE / ERRの区別を消さない)。
  */
 
 import type { SessionPrStatus } from "@ark/shared";
@@ -36,6 +38,7 @@ import {
 import { m } from "@/lib/i18n";
 import { type PrBadgeTone, prBadge } from "@/lib/pr-status";
 import type { SessionListEntry } from "@/lib/session-sections";
+import { presentStatus, type StatusKey, TONE_CLASSES } from "@/lib/status-tone";
 import { cn } from "@/lib/utils";
 import { getBaseName } from "@/utils/pathUtils";
 import { SessionRowMenu, type SessionRowMenuProps } from "./SessionRowMenu";
@@ -61,6 +64,22 @@ export function withoutRepoPrefix(branch: string, repoName: string): string {
     }
   }
   return branch;
+}
+
+/** 終わったがまだ見ていない印。色は状態の札と同じ (IDLEとERRで色が分かれる) */
+export function UnseenDoneDot({ statusKey }: { statusKey: StatusKey }) {
+  return (
+    <span
+      role="img"
+      data-testid="session-row-unseen-done"
+      aria-label={m.session.row.unseenDone}
+      title={m.session.row.unseenDone}
+      className={cn(
+        "inline-block size-2 shrink-0 rounded-full",
+        TONE_CLASSES[presentStatus(statusKey).tone].solidBg
+      )}
+    />
+  );
 }
 
 export interface SessionListRowProps {
@@ -258,13 +277,20 @@ export function SessionListRow({
                 className={cn(
                   "min-w-0 flex-1 truncate",
                   variant === "sidebar"
-                    ? "text-[14px] font-medium"
-                    : "text-[15px] font-semibold",
+                    ? entry.unseenDone
+                      ? "text-[14px] font-semibold"
+                      : "text-[14px] font-medium"
+                    : entry.unseenDone
+                      ? "text-[15px] font-bold"
+                      : "text-[15px] font-semibold",
                   quiet ? "text-muted-foreground" : "text-foreground"
                 )}
               >
                 {primaryLabel}
               </span>
+            )}
+            {entry.unseenDone && !editing && (
+              <UnseenDoneDot statusKey={entry.statusKey} />
             )}
           </div>
           {(badge || todoCount > 0 || detailSegments.length > 0) && (

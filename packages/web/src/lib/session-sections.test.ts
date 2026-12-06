@@ -98,6 +98,61 @@ describe("buildSessionEntries", () => {
       ["wt:w2", "IDLE", true, false],
     ]);
   });
+
+  it("終わったがまだ見ていないセッションに印を付ける。休止中と未起動には付けない", () => {
+    const groups = new Map<string, RepoGroup>([
+      [
+        "/r/app",
+        group("app", [
+          {
+            worktree: worktree("w1", "/r/app"),
+            session: session("s1", "w1", "/r/app"),
+          },
+          {
+            worktree: worktree("w2", "/r/app-x"),
+            session: { ...session("s2", "w2", "/r/app-x"), restedAt: 10 },
+          },
+          {
+            worktree: worktree("w3", "/r/app-y"),
+            session: session("s3", "w3", "/r/app-y"),
+          },
+          { worktree: worktree("w4", "/r/app-z"), session: null },
+        ]),
+      ],
+    ]);
+    const statuses = new Map<string, BridgeSessionStatus>([
+      ["s1", "IDLE"],
+      ["s2", "IDLE"],
+      ["s3", "IDLE"],
+    ]);
+    const entries = buildSessionEntries(
+      groups,
+      statuses,
+      new Set(["s1", "s2"])
+    );
+    expect(entries.map(e => [e.key, e.unseenDone])).toEqual([
+      ["wt:w1", true],
+      ["wt:w2", false],
+      ["wt:w3", false],
+      ["wt:w4", false],
+    ]);
+  });
+
+  it("印の集合を渡さなければ、どの行にも付けない", () => {
+    const groups = new Map<string, RepoGroup>([
+      [
+        "/r/app",
+        group("app", [
+          {
+            worktree: worktree("w1", "/r/app"),
+            session: session("s1", "w1", "/r/app"),
+          },
+        ]),
+      ],
+    ]);
+    const entries = buildSessionEntries(groups, new Map([["s1", "IDLE"]]));
+    expect(entries[0]?.unseenDone).toBe(false);
+  });
 });
 
 describe("リポジトリの並び順", () => {
