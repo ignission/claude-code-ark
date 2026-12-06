@@ -167,7 +167,8 @@ checkout_target() {
   fi
   # 配信元のこのスクリプトも版と一緒に入れ替わる。札を知らない古い版に戻すと、
   # 次の呼び出しがロックも札も無しで出せてしまうので、その版は出さない。
-  git -C "$ROOT" show "$sha:$SCRIPT_PATH" 2>/dev/null | grep -q 'deploy-holder\.json' ||
+  # grep -q は一致した時点で抜け、git show が SIGPIPE で失敗して pipefail に拾われるので使わない。
+  git -C "$ROOT" show "$sha:$SCRIPT_PATH" 2>/dev/null | grep 'deploy-holder\.json' >/dev/null ||
     die "$target の版の deploy.sh は札に対応していません (PR なら main に rebase してから出す)"
   git -C "$ROOT" checkout --quiet --detach "$sha" >&2 || die "$sha に切り替えられません"
   echo "$sha"
