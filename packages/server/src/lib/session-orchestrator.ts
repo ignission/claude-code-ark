@@ -347,12 +347,13 @@ export class SessionOrchestrator extends EventEmitter {
         );
         // 会話を戻して確かめる前にサーバーが止まった (デプロイなど) なら、ここで確かめ直す。
         // tmux が生きていて claude が前面なら、その試行は成功していた (session-resume.ts)
-        const pendingResume = db.getResumeAttemptId(tmuxSession.worktreePath);
-        if (pendingResume) {
+        // 試行で起動した tmux に限る。前の試行のあとに新しく起動した claude を成功と取り違えない
+        const pendingResume = db.getResumeAttempt(tmuxSession.worktreePath);
+        if (pendingResume?.tmuxSessionId === tmuxSession.id) {
           this.scheduleResumeConfirmation(
             tmuxSession.id,
             tmuxSession.worktreePath,
-            pendingResume
+            pendingResume.claudeSessionId
           );
         }
       }
@@ -692,6 +693,7 @@ export class SessionOrchestrator extends EventEmitter {
     };
 
     if (resumeSessionId) {
+      db.setResumeAttemptTmuxId(worktreePath, resumeSessionId, tmuxSession.id);
       this.scheduleResumeConfirmation(
         tmuxSession.id,
         worktreePath,

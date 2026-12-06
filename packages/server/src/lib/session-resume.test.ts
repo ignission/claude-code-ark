@@ -116,6 +116,23 @@ describe("chooseResumeTarget", () => {
   });
 });
 
+describe("chooseResumeTarget - 会話の判定は選んだファイルで行う", () => {
+  it("選んだ JSONL の ID を会話の判定に渡す (選び直したファイルで判定しない)", () => {
+    const seen: string[] = [];
+    const io: ResumeTargetIo = {
+      pickCurrentTranscript: () => `/p/${UUID}.jsonl`,
+      conversationState: (_worktree, claudeSessionId) => {
+        seen.push(claudeSessionId);
+        return "no-conversation";
+      },
+    };
+    expect(chooseResumeTarget(WORKTREE, { resumeAttemptId: null }, io)).toEqual(
+      { kind: "fresh", reason: "no-conversation" }
+    );
+    expect(seen).toEqual([UUID]);
+  });
+});
+
 describe("chooseResumeTarget - チャットビューと同じ選び方 (実ファイル)", () => {
   let dir: string;
 

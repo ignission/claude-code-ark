@@ -56,7 +56,8 @@
  * 1. 起動の前に、試す ID を行 (`sessions.resume_attempt_id`) に書く
  * 2. RESUME_CONFIRM_DELAY_MS 後に pane の前面のコマンドを見て、シェルでなければ (claude が
  *    動き続けていれば) 書いた ID を消す。確かめる前にサーバーが止まったら、起動し直したときに
- *    見つけ直したセッションで確かめ直す。claude を起動する前に Ark 側で失敗したら、すぐ消す
+ *    見つけ直したセッションで確かめ直す (試行で起動した tmux の ID を記録しておき、その tmux だけ)。
+ *    claude を起動する前に Ark 側で失敗したら、すぐ消す。再起動 (replaceSession) では記録を引き継ぐ
  * 3. 次に戻すとき、行の ID が戻す対象と同じなら、前の試行は確かめられなかった (claude が
  *    すぐ終了した、確かめる前にサーバーが止まった) ので、`--resume` を付けずに新しく起動する
  *
@@ -104,8 +105,11 @@ export type ResumeDecision =
 export interface ResumeTargetIo {
   /** worktree の現行 JSONL の絶対パス。無ければ null */
   pickCurrentTranscript(worktreePath: string): string | null;
-  /** worktree の現行 JSONL に会話があるか */
-  conversationState(worktreePath: string): TranscriptConversationState;
+  /** 選んだ JSONL (`<claudeSessionId>.jsonl`) に会話があるか。選び直さず同じファイルを見る */
+  conversationState(
+    worktreePath: string,
+    claudeSessionId: string
+  ): TranscriptConversationState;
 }
 
 const defaultIo: ResumeTargetIo = {
@@ -114,8 +118,9 @@ const defaultIo: ResumeTargetIo = {
       path.join(projectsDirFor(null), encodeProjectDir(worktreePath)),
       worktreePath
     ),
-  conversationState: worktreePath =>
-    readTranscriptConversationState(worktreePath, null, null),
+  // cliSessionId に選んだ ID を渡すと、pickLatestJsonl で選び直さずそのファイルを見る
+  conversationState: (worktreePath, claudeSessionId) =>
+    readTranscriptConversationState(worktreePath, null, claudeSessionId),
 };
 
 /**
@@ -138,7 +143,9 @@ export function chooseResumeTarget(
     return { kind: "fresh", reason: "invalid-session-id" };
   }
   // unknown (先頭だけでは判定できない) は会話がある側に倒す。会話の無い JSONL は小さい
-  if (io.conversationState(worktreePath) === "no-conversation") {
+  if (
+    io.conversationState(worktreePath, claudeSessionId) === "no-conversation"
+  ) {
     return { kind: "fresh", reason: "no-conversation" };
   }
   if (dormantRow.resumeAttemptId === claudeSessionId) {
