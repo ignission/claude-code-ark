@@ -74,6 +74,7 @@ function entryOf(overrides: Partial<SessionListEntry> = {}): SessionListEntry {
     statusKey: "IDLE",
     manuallyRested: false,
     yourTurn: true,
+    unseenDone: false,
     ...overrides,
   };
 }
@@ -313,6 +314,23 @@ describe("SessionListRowのPRの札", () => {
     const container = mount(<SessionListRow {...rowProps()} />);
     expect(
       container.querySelector('[data-testid="session-row-pr"]')
+    ).toBeNull();
+  });
+
+  it("終わったがまだ見ていない行には、読み上げ付きの点を出す", () => {
+    const container = mount(
+      <SessionListRow {...rowProps({ entry: entryOf({ unseenDone: true }) })} />
+    );
+    const dot = container.querySelector(
+      '[data-testid="session-row-unseen-done"]'
+    );
+    expect(dot?.getAttribute("aria-label")).toBe("終わった。まだ開いていない");
+  });
+
+  it("印が無ければ点を出さない", () => {
+    const container = mount(<SessionListRow {...rowProps()} />);
+    expect(
+      container.querySelector('[data-testid="session-row-unseen-done"]')
     ).toBeNull();
   });
 });

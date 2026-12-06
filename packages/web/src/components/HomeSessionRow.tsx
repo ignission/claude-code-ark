@@ -2,6 +2,8 @@
  * HomeSessionRow - 一覧の先頭に固定で出すホームの行と、タスクを開いている間の「ホームへ戻る」
  *
  * ホームの決まりは `lib/home-session.ts` にある。ここは描くだけで、状態は持たない。
+ * 終わったがまだ見ていない印は、一覧の行と同じ点 (SessionListRow の UnseenDoneDot) を出す。
+ * ホームは休止の対象外なので、休止による抑えは無い。
  */
 
 import { ArrowLeft, Home, MoreHorizontal } from "lucide-react";
@@ -25,6 +27,7 @@ import {
 import { m } from "@/lib/i18n";
 import type { StatusKey } from "@/lib/status-tone";
 import { cn } from "@/lib/utils";
+import { UnseenDoneDot } from "./SessionListRow";
 import { StatusChip } from "./StatusChip";
 
 interface HomeSessionRowProps {
@@ -36,6 +39,8 @@ interface HomeSessionRowProps {
   statusKey: StatusKey;
   running: boolean;
   selected: boolean;
+  /** 終わったが、まだ見ていないか (いま見ているときは呼び出し側が false にする) */
+  unseenDone?: boolean;
   /** ホームを開く。未起動なら起動する */
   onOpen: () => void;
   onUnset: () => void;
@@ -52,6 +57,7 @@ export function HomeSessionRow({
   statusKey,
   running,
   selected,
+  unseenDone = false,
   onOpen,
   onUnset,
   onRestart,
@@ -92,6 +98,7 @@ export function HomeSessionRow({
         <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
           {running ? subLabel : m.session.home.notRunning}
         </span>
+        {unseenDone && <UnseenDoneDot statusKey={statusKey} />}
         <StatusChip statusKey={statusKey} bare labelClassName="sr-only" />
       </button>
       <DropdownMenu>
