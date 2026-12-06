@@ -145,44 +145,121 @@ if flock -n "$LOCK_FILE" true; then ok "札を待つあいだはロックを手�
 kill "$waiter" 2>/dev/null
 wait "$waiter" 2>/dev/null
 
+# --- 札を外す -------------------------------------------------------------
+
+echo OPEN >"$PR_STATE_FILE"
+put_holder 42 "$ME"
+out="$( (release_holder "$ME" false) 2>&1)"
+rc=$?
+if [[ $rc -eq 0 && ! -e "$HOLDER_FILE" ]]; then ok "--release は自分の札を外す"; else ng "--release で自分の札" "rc=$rc $out"; fi
+
+put_holder 42 "$OTHER"
+out="$( (release_holder "$ME" false) 2>&1)"
+rc=$?
+if [[ $rc -ne 0 && -e "$HOLDER_FILE" && "$out" == *"ark-feature-b"* ]]; then
+  ok "--release は別の worktree の生きた札を外さない"
+else ng "--release で他人の札" "rc=$rc $out"; fi
+
+# --- 呼び出し元 -----------------------------------------------------------
+
+git init -q "$TMP/wt-a"
+got="$(cd "$TMP/wt-a" && caller_worktree 2>/dev/null)"
+if [[ "$got" == "$(cd "$TMP/wt-a" && pwd -P)" ]]; then ok "呼び出し元は cwd の worktree"; else ng "呼び出し元" "$got"; fi
+
+out="$( (cd "$TMP" && caller_worktree) 2>&1)"
+if [[ $? -ne 0 && "$out" == *"worktree が分かりません"* ]]; then ok "git の外からは受け付けない"; else ng "git の外" "$out"; fi
+
+saved_root="$ROOT"
+ROOT="$(cd "$TMP/wt-a" && pwd -P)"
+out="$( (cd "$TMP/wt-a" && caller_worktree) 2>&1)"
+if [[ $? -ne 0 && "$out" == *"配信元か main"* ]]; then ok "配信元からの呼び出しは受け付けない"; else ng "配信元から" "$out"; fi
+ROOT="$saved_root"
+
 # --- 配信元の切り替え -----------------------------------------------------
 
 # origin (bare) と、その clone を配信元 (ROOT) にする。PR は refs/pull/<N>/head に置く。
+# 札に対応した版には、札を知る deploy.sh を置く。
 git init -q --bare -b main "$TMP/origin.git"
 git clone -q "$TMP/origin.git" "$TMP/src" 2>/dev/null
 g() { git -C "$TMP/src" -c user.name=t -c user.email=t@example.com "$@"; }
-g commit -q --allow-empty -m main1
+put_script() { mkdir -p "$TMP/src/${SCRIPT_PATH%/*}"; echo "$1" >"$TMP/src/$SCRIPT_PATH"; g add -A; }
+put_script 'old'
+g commit -q -m main1
 g push -q origin HEAD:main
-g commit -q --allow-empty -m pr7
+put_script 'HOLDER_FILE=deploy-holder.json'
+echo x >"$TMP/src/pr7-only"
+g add -A
+g commit -q -m pr7
 PR_SHA="$(g rev-parse HEAD)"
 g push -q origin "HEAD:refs/pull/7/head"
 g reset -q --hard origin/main
-g commit -q --allow-empty -m main2
+g commit -q --allow-empty -m old-pr8
+OLD_PR_SHA="$(g rev-parse HEAD)"
+g push -q origin "HEAD:refs/pull/8/head"
+g reset -q --hard origin/main
+put_script 'HOLDER_FILE=deploy-holder.json'
+g commit -q -m main2
 g push -q origin HEAD:main
 MAIN_SHA="$(g rev-parse HEAD)"
 git clone -q "$TMP/origin.git" "$TMP/root" 2>/dev/null
 git -C "$TMP/root" reset -q --hard HEAD~1 # 配信元は古い main にいる
+OLD_MAIN_SHA="$(git -C "$TMP/root" rev-parse HEAD)"
 ROOT="$TMP/root"
-gh() { [[ "$*" == *headRefOid* ]] && echo "$PR_SHA"; }
+head_of() { git -C "$ROOT" rev-parse HEAD; }
+HEAD_REF_OID="$PR_SHA"
+gh() { [[ "$*" == *headRefOid* ]] && echo "$HEAD_REF_OID"; }
 
 echo OPEN >"$PR_STATE_FILE"
+
+# 切り替えの失敗: 上書きされる未追跡のファイルがあると checkout が失敗する。
+echo y >"$ROOT/pr7-only"
+out="$( (checkout_target 7) 2>&1)"
+rc=$?
+if [[ $rc -ne 0 && "$out" == *"切り替えられません"* && "$(head_of)" == "$OLD_MAIN_SHA" ]]; then
+  ok "checkout が失敗したら止まる"
+else ng "checkout の失敗" "rc=$rc $out"; fi
+rm "$ROOT/pr7-only"
+
 got="$(checkout_target 7 2>/dev/null)"
-if [[ "$got" == "$PR_SHA" && "$(git -C "$ROOT" rev-parse HEAD)" == "$PR_SHA" ]] &&
-  ! git -C "$ROOT" symbolic-ref -q HEAD >/dev/null; then
+if [[ "$got" == "$PR_SHA" && "$(head_of)" == "$PR_SHA" ]] && ! git -C "$ROOT" symbolic-ref -q HEAD >/dev/null; then
   ok "PR の head へ detach で切り替える"
 else ng "PR の head へ切り替える" "got=$got"; fi
 
 got="$(checkout_target main 2>/dev/null)"
-if [[ "$got" == "$MAIN_SHA" && "$(git -C "$ROOT" rev-parse HEAD)" == "$MAIN_SHA" ]]; then
+if [[ "$got" == "$MAIN_SHA" && "$(head_of)" == "$MAIN_SHA" ]]; then
   ok "main は fetch した origin/main へ切り替える"
 else ng "main へ切り替える" "got=$got"; fi
+
+HEAD_REF_OID="$OLD_PR_SHA"
+out="$( (checkout_target 8) 2>&1)"
+rc=$?
+if [[ $rc -ne 0 && "$out" == *"札に対応していません"* && "$(head_of)" == "$MAIN_SHA" ]]; then
+  ok "札を知らない deploy.sh の版は出さない"
+else ng "古い deploy.sh の版" "rc=$rc $out"; fi
+HEAD_REF_OID="$PR_SHA"
+
+HEAD_REF_OID=""
+out="$( (checkout_target 7) 2>&1)"
+rc=$?
+if [[ $rc -ne 0 && "$out" == *"head を gh で取れません"* && "$(head_of)" == "$MAIN_SHA" ]]; then
+  ok "PR の head が取れなければ止まる"
+else ng "head が取れない" "rc=$rc $out"; fi
+HEAD_REF_OID="$PR_SHA"
 
 echo MERGED >"$PR_STATE_FILE"
 out="$( (checkout_target 7) 2>&1)"
 rc=$?
-if [[ $rc -ne 0 && "$out" == *"MERGED"* && "$(git -C "$ROOT" rev-parse HEAD)" == "$MAIN_SHA" ]]; then
+if [[ $rc -ne 0 && "$out" == *"MERGED"* && "$(head_of)" == "$MAIN_SHA" ]]; then
   ok "開いていない PR は出さない (配信元を動かさない)"
 else ng "開いていない PR を出した" "rc=$rc $out"; fi
+
+git -C "$ROOT" checkout -q --detach "$OLD_MAIN_SHA"
+git -C "$ROOT" remote set-url origin "$TMP/no-such-origin.git"
+out="$( (checkout_target main) 2>&1)"
+rc=$?
+if [[ $rc -ne 0 && "$out" == *"fetch できません"* && "$(head_of)" == "$OLD_MAIN_SHA" ]]; then
+  ok "fetch が失敗したら古い origin/main を出さずに止まる"
+else ng "fetch の失敗" "rc=$rc $out"; fi
 
 echo
 echo "$pass passed, $fail failed"

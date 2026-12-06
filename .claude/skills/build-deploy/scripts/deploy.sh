@@ -30,6 +30,8 @@ ROOT="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 # Ark は cwd の .env.production と data/ を使うので、cwd は常に main のチェックアウトにする。
 # 配信元が worktree でも、共通の .git の親が main のチェックアウト。
 MAIN="$(dirname "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)")"
+# 配信元の中でのこのスクリプトのパス (出す版が札に対応しているかを見る)。
+SCRIPT_PATH=.claude/skills/build-deploy/scripts/deploy.sh
 LOCK_FILE="$MAIN/data/deploy.lock"
 HOLDER_FILE="$MAIN/data/deploy-holder.json"
 
@@ -46,9 +48,14 @@ usage() { sed -n '3,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 # (同じ worktree で会話をやり直しても、同じ作業の続きとして通す)。
 
 # 呼び出し元の worktree の絶対パス。
+# 配信元と main のチェックアウトは、どのセッションからも同じ持ち主に見えるので受け付けない。
 caller_worktree() {
-  git -C "$PWD" rev-parse --show-toplevel 2>/dev/null ||
+  local wt
+  wt="$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null)" ||
     die "呼び出し元の worktree が分かりません。作業中の worktree の中から実行してください (cwd: $PWD)"
+  [[ "$wt" != "$ROOT" && "$wt" != "$MAIN" ]] ||
+    die "$wt は配信元か main のチェックアウトです。作業中の worktree の中から実行してください"
+  echo "$wt"
 }
 
 # PR の状態 (OPEN / MERGED / CLOSED)。取れなければ失敗を返す。
@@ -128,26 +135,41 @@ acquire_turn() {
   done
 }
 
+# 自分の札を外す。別の worktree の生きた札は外せない (acquire_turn が止める)。
+#   $1: 呼び出し元の worktree の絶対パス  $2: 待つなら true
+release_holder() {
+  acquire_turn "$1" "$2"
+  rm -f "$HOLDER_FILE"
+  log "札を外した (本番の版はそのまま。main に戻すなら deploy.sh main)"
+}
+
 # --- 配信元の切り替え -----------------------------------------------------
 
 # 出す版の sha を求め、配信元をそこへ detach で切り替える。sha を標準出力に書く。
+# コマンド置換の中では set -e が効かないので、失敗はすべて明示して die する。
 #   $1: main か PR 番号
 checkout_target() {
   local target="$1" sha state
   if [[ "$target" == "main" ]]; then
-    git -C "$ROOT" fetch --quiet origin main >&2
-    sha="$(git -C "$ROOT" rev-parse origin/main)"
+    git -C "$ROOT" fetch --quiet origin main >&2 || die "origin/main を fetch できません"
+    sha="$(git -C "$ROOT" rev-parse origin/main)" || die "origin/main が分かりません"
   else
     state="$(pr_state "$target")" || die "PR #$target を gh で取れません"
     [[ "$state" == "OPEN" ]] ||
       die "PR #$target は $state です (マージ済みなら main を出す)"
-    sha="$(cd "$ROOT" && gh pr view "$target" --json headRefOid -q .headRefOid)"
+    sha="$(cd "$ROOT" && gh pr view "$target" --json headRefOid -q .headRefOid)" || sha=""
+    [[ -n "$sha" ]] || die "PR #$target の head を gh で取れません"
     # フォークの PR も取れるよう、ブランチ名ではなく pull/<N>/head を取る。
-    git -C "$ROOT" fetch --quiet origin main "pull/$target/head" >&2
+    git -C "$ROOT" fetch --quiet origin main "pull/$target/head" >&2 ||
+      die "PR #$target を fetch できません"
     git -C "$ROOT" cat-file -e "$sha^{commit}" 2>/dev/null ||
       die "PR #$target の head ($sha) を fetch できません"
   fi
-  git -C "$ROOT" checkout --quiet --detach "$sha" >&2
+  # 配信元のこのスクリプトも版と一緒に入れ替わる。札を知らない古い版に戻すと、
+  # 次の呼び出しがロックも札も無しで出せてしまうので、その版は出さない。
+  git -C "$ROOT" show "$sha:$SCRIPT_PATH" 2>/dev/null | grep -q 'deploy-holder\.json' ||
+    die "$target の版の deploy.sh は札に対応していません (PR なら main に rebase してから出す)"
+  git -C "$ROOT" checkout --quiet --detach "$sha" >&2 || die "$sha に切り替えられません"
   echo "$sha"
 }
 
@@ -234,15 +256,14 @@ main() {
   local caller
   caller="$(caller_worktree)"
 
+  if $release; then
+    release_holder "$caller" "$wait"
+    return 0
+  fi
+
   systemctl cat "$UNIT" >/dev/null 2>&1 || die "$UNIT がありません (pm2 startup で作る)"
 
   acquire_turn "$caller" "$wait"
-
-  if $release; then
-    rm -f "$HOLDER_FILE"
-    log "札を外した (本番の版はそのまま。main に戻すなら deploy.sh main)"
-    return 0
-  fi
 
   # --- 事前の確認 ---------------------------------------------------------
 
@@ -261,6 +282,7 @@ main() {
 
   local sha
   sha="$(checkout_target "$target")"
+  [[ "$(git -C "$ROOT" rev-parse HEAD)" == "$sha" ]] || die "配信元が $sha に切り替わっていません"
   log "$ROOT を出す ($(git -C "$ROOT" log --oneline -1))"
 
   # --- ビルド -------------------------------------------------------------
@@ -276,6 +298,11 @@ main() {
   # esbuild のビルドは型を検査しないので、先に check を通す。
   "${PNPM[@]}" check
   "${PNPM[@]}" build
+
+  # ビルドが dist を書き換えた時点で、次に起動する Ark はこの版になる。
+  # 再起動や反映の確認で止まっても持ち主が分かるよう、札はここで書く。
+  write_holder "$target" "$sha" "$caller"
+  log "札: $(holder_summary)"
 
   # --- 再起動 -------------------------------------------------------------
 
@@ -314,12 +341,12 @@ main() {
   done
   curl -fsS -o /dev/null "http://localhost:$PORT/" || die "Ark が :$PORT で応答しません (pm2 logs $APP を見る)"
 
-  write_holder "$target" "$sha" "$caller"
-  log "札: $(holder_summary)"
   log "完了: 同梱 claude $(packages/server/node_modules/.bin/claude --version)"
 }
 
 # テストは source して関数だけを使う。
+# exit で、差し替わったあとのファイルを bash が読み進めないようにする。
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   main "$@"
+  exit
 fi
