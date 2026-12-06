@@ -51,6 +51,10 @@ import {
   readTranscriptConversationState,
   type TranscriptConversationState,
 } from "./transcript-conversation.js";
+import {
+  type LastReplyResult,
+  readTranscriptLastReply,
+} from "./transcript-last-reply.js";
 import { readTranscriptLastUpdatedAt } from "./transcript-last-updated.js";
 import { ttydManager } from "./ttyd-manager.js";
 
@@ -1178,6 +1182,32 @@ export class SessionOrchestrator extends EventEmitter {
       session.worktreePath,
       configDir,
       cliRecord?.sessionId ?? null
+    );
+  }
+
+  /**
+   * 子のセッションの最後の返事 (task_list が返す。定義は transcript-last-reply.ts)。
+   * 現行の JSONL の選び方は readConversationState と同じ
+   */
+  readLastReply(sessionId: string): LastReplyResult {
+    const session = tmuxManager.getSession(sessionId);
+    if (!session) return { reply: null, reason: "no_transcript" };
+    const configDir = this.getSessionConfigDir(sessionId);
+    let cliSessionId: string | null = null;
+    try {
+      cliSessionId =
+        cliSessionStatusReader.recordFor({
+          tmuxSessionName: session.tmuxSessionName,
+          worktreePath: session.worktreePath,
+          configDir,
+        })?.sessionId ?? null;
+    } catch {
+      // 状態ファイルを読めなければ pickLatestJsonl に任せる (読めないことで task_list を落とさない)
+    }
+    return readTranscriptLastReply(
+      session.worktreePath,
+      configDir,
+      cliSessionId
     );
   }
 

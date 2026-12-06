@@ -276,6 +276,21 @@ describe("task_list", () => {
     bridgeStatus: "IDLE",
     pr: null,
     firstPrompt: { state: "pending", reason: null, message: "待っています" },
+    lastReply: {
+      text: "どちらで進めますか",
+      truncated: false,
+      length: 9,
+      at: "2026-12-06T01:00:00.000Z",
+      followedBy: "tool_use",
+      pendingQuestion: [
+        {
+          question: "どちらで進めますか?",
+          multiSelect: false,
+          options: ["A", "B"],
+        },
+      ],
+    },
+    lastReplyMissing: null,
   };
 
   it("呼び出し元の worktree の子を返す", async () => {
