@@ -69,7 +69,7 @@ export interface SessionSectionListProps {
   /** sessionId → 未完了の分岐TODOの件数。無ければエントリが無い */
   sessionTodoCounts?: Map<string, number>;
   /**
-   * 終わったがまだ見ていない sessionId (lib/session-sections.ts)。いま見ているセッションは
+   * 終わったがまだ見ていないsessionId (lib/session-sections.ts)。いま見ているセッションは
    * 呼び出し側が外して渡す (lib/attending-session.ts)
    */
   sessionUnseenDone?: ReadonlySet<string>;

@@ -613,7 +613,7 @@ export class SessionDatabase {
   /**
    * 手動の休止の時刻を付ける (restedAt) か外す (null)。
    *
-   * @returns 行があって更新したら true
+   * @returns 行があって更新したらtrue
    */
   updateSessionRestedAt(sessionId: string, restedAt: number | null): boolean {
     const now = new Date().toISOString();
@@ -638,7 +638,7 @@ export class SessionDatabase {
   /**
    * 人がセッションを見た時刻を記録する (session-unseen-done.ts)。
    *
-   * @returns 行があって更新したら true
+   * @returns 行があって更新したらtrue
    */
   updateSessionSeenAt(sessionId: string, seenAt: number): boolean {
     const now = new Date().toISOString();
@@ -648,7 +648,7 @@ export class SessionDatabase {
     return stmt.run(seenAt, now, sessionId).changes > 0;
   }
 
-  /** セッションの id → 人が最後に見た時刻。記録の無い行は含めない */
+  /** セッションのid → 人が最後に見た時刻。記録の無い行は含めない */
   getSessionSeenAts(): Map<string, number> {
     const rows = this.db
       .prepare("SELECT id, seen_at FROM sessions WHERE seen_at IS NOT NULL")

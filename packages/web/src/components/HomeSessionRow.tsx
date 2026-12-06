@@ -2,7 +2,7 @@
  * HomeSessionRow - 一覧の先頭に固定で出すホームの行と、タスクを開いている間の「ホームへ戻る」
  *
  * ホームの決まりは `lib/home-session.ts` にある。ここは描くだけで、状態は持たない。
- * 終わったがまだ見ていない印は、一覧の行と同じ点 (SessionListRow の UnseenDoneDot) を出す。
+ * 終わったがまだ見ていない印は、一覧の行と同じ点 (SessionListRowのUnseenDoneDot) を出す。
  * ホームは休止の対象外なので、休止による抑えは無い。
  */
 
@@ -39,7 +39,7 @@ interface HomeSessionRowProps {
   statusKey: StatusKey;
   running: boolean;
   selected: boolean;
-  /** 終わったが、まだ見ていないか (いま見ているときは呼び出し側が false にする) */
+  /** 終わったが、まだ見ていないか (いま見ているときは呼び出し側がfalseにする) */
   unseenDone?: boolean;
   /** ホームを開く。未起動なら起動する */
   onOpen: () => void;

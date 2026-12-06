@@ -9,8 +9,8 @@ import {
 } from "./session-unseen-done.js";
 
 /**
- * 会話のレコードの時刻を並べた transcript を模す。
- * hasConversationSince(since) は since より後のレコードがあるか
+ * 会話のレコードの時刻を並べたtranscriptを模す。
+ * hasConversationSince(since) はsinceより後のレコードがあるか
  */
 function make(conversationAt: number[] = []) {
   const db = new SessionDatabase(":memory:");
@@ -46,11 +46,11 @@ describe("isUnseenDone", () => {
     hasConversationSince: () => true,
   };
 
-  it("見たあとに会話が動いて IDLE なら印を付ける", () => {
+  it("見たあとに会話が動いてIDLEなら印を付ける", () => {
     expect(isUnseenDone({ ...base, bridgeStatus: "IDLE" })).toBe(true);
   });
 
-  it("ERR も見るまで残す", () => {
+  it("ERRも見るまで残す", () => {
     expect(isUnseenDone({ ...base, bridgeStatus: "ERR" })).toBe(true);
   });
 
@@ -66,7 +66,7 @@ describe("isUnseenDone", () => {
     }
   });
 
-  it("mtime が見た時刻以前なら transcript を読まずに付けない", () => {
+  it("mtimeが見た時刻以前ならtranscriptを読まずに付けない", () => {
     let read = false;
     expect(
       isUnseenDone({
@@ -82,7 +82,7 @@ describe("isUnseenDone", () => {
     expect(read).toBe(false);
   });
 
-  it("mtime が動いても会話のレコードが無ければ付けない (メタデータの追記だけ)", () => {
+  it("mtimeが動いても会話のレコードが無ければ付けない (メタデータの追記だけ)", () => {
     expect(
       isUnseenDone({
         ...base,
@@ -100,9 +100,9 @@ describe("isUnseenDone", () => {
 });
 
 describe("状態の遷移と印", () => {
-  it("作業中から IDLE に移ると印が付く", () => {
+  it("作業中からIDLEに移ると印が付く", () => {
     const { conversationAt, unseen } = make();
-    // 見た (1_000) あとに人が指示を出し、Claude が作業している
+    // 見た (1_000) あとに人が指示を出し、Claudeが作業している
     conversationAt.push(1_500);
     expect(unseen("TOOL", 1_500)).toBe(false);
     expect(unseen("THINK", 1_800)).toBe(false);
@@ -124,7 +124,7 @@ describe("状態の遷移と印", () => {
     setNow(3_000);
     handleSessionSeen({ sessionId: "s1" }, deps);
     expect(unseen("IDLE", 2_000)).toBe(false);
-    // 会話でないレコードの追記で mtime だけ動いても付かない
+    // 会話でないレコードの追記でmtimeだけ動いても付かない
     expect(unseen("IDLE", 3_500)).toBe(false);
 
     // また作業して終わった
@@ -132,7 +132,7 @@ describe("状態の遷移と印", () => {
     expect(unseen("IDLE", 4_000)).toBe(true);
   });
 
-  it("セッションを起こし直すと、古い transcript で印は付かない", () => {
+  it("セッションを起こし直すと、古いtranscriptで印は付かない", () => {
     const { db, unseen } = make([1_500, 2_000]);
     expect(unseen("IDLE", 2_000)).toBe(true);
     db.upsertSession({
@@ -141,13 +141,13 @@ describe("状態の遷移と印", () => {
       worktreePath: "/repo/w1",
       status: "active",
     });
-    // upsert は seen_at をいまの時計にする (テストの会話の時刻 2_000 より後)
+    // upsertはseen_atをいまの時計にする (テストの会話の時刻2_000より後)
     expect(unseen("IDLE", 2_000)).toBe(false);
   });
 });
 
 describe("handleSessionSeen", () => {
-  it("形の違う payload は無視する", () => {
+  it("形の違うpayloadは無視する", () => {
     const { db, deps, setNow } = make();
     setNow(9_000);
     handleSessionSeen(null, deps);

@@ -16,10 +16,10 @@
  *   (useGroupedWorktreeItems が積んだ順のまま)
  * - 人が手動で休止にした行 (session.restedAt がある行) は、状態に関係なく状態の札を「休止」にする。
  *   位置は動かさない。いつ外すかはサーバーが決める (server の session-rest.ts)
- * - 終わったがまだ見ていない行 (server の session-unseen-done.ts) には印を付ける。区分は増やさず、
+ * - 終わったがまだ見ていない行 (serverのsession-unseen-done.ts) には印を付ける。区分は増やさず、
  *   位置も動かさない (上の「状態では並べ替えない」と同じ理由)。手動で休止にした行には付けない
  *   (休止は「今は相手をしない」と人が決めた印なので)。いま見ているセッションは呼び出し側が
- *   unseenDone から外して渡す (lib/attending-session.ts)
+ *   unseenDoneから外して渡す (lib/attending-session.ts)
  */
 
 import type {
@@ -62,7 +62,7 @@ export interface SessionRepoSection {
 export function buildSessionEntries(
   groupedItems: Map<string, RepoGroup>,
   statuses: Map<string, BridgeSessionStatus>,
-  /** 終わったがまだ見ていない sessionId (いま見ているものは除いたもの) */
+  /** 終わったがまだ見ていないsessionId (いま見ているものは除いたもの) */
   unseenDone: ReadonlySet<string> = new Set()
 ): SessionListEntry[] {
   const entries: SessionListEntry[] = [];

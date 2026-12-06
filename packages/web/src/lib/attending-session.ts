@@ -1,8 +1,8 @@
 /**
  * 人がいま前に出して見ているセッション。
  *
- * 「終わったが、まだ見ていない」の印 (server の session-unseen-done.ts) を消す条件に使う。
- * 見ているセッションに印が付いたら session:seen を送り、一覧からもその場で外す。
+ * 「終わったが、まだ見ていない」の印 (serverのsession-unseen-done.ts) を消す条件に使う。
+ * 見ているセッションに印が付いたらsession:seenを送り、一覧からもその場で外す。
  * 開いているセッションが終わっても印が残らないのは、このため。
  *
  * - PC: 選んでいるセッション (selectedSessionId) があり、セッションが存在する
@@ -12,13 +12,13 @@
  *   選んだままでも見たことにしない。戻ってフォーカスが入った時点で見たことにする
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import type { MobileTab, SessionSubView } from "@/components/MobileLayout";
 
 export interface AttendingInput {
   isMobile: boolean;
   selectedSessionId: string | null;
-  /** selectedSessionId のセッションが存在するか */
+  /** selectedSessionIdのセッションが存在するか */
   selectedExists: boolean;
   mobileActiveTab: MobileTab;
   mobileSessionSubView: SessionSubView;
@@ -26,7 +26,7 @@ export interface AttendingInput {
   pageAttended: boolean;
 }
 
-/** いま見ているセッションの id。見ていなければ null */
+/** いま見ているセッションのid。見ていなければnull */
 export function resolveAttendingSessionId(
   input: AttendingInput
 ): string | null {
@@ -60,7 +60,11 @@ function isPageAttended(): boolean {
   return document.visibilityState === "visible" && document.hasFocus();
 }
 
-/** ページが見えていてフォーカスがあるか。focus / blur / visibilitychange で追う */
+/**
+ * ページが見えていてフォーカスがあるか。
+ * フォーカスが端末 (ttydのiframe) と他のアプリの間を行き来するとき、上の窓のfocus / blurは
+ * 当てにならないので、イベントに加えて毎秒hasFocus() を見直す (hasFocusは子のiframeを含む)
+ */
 export function usePageAttended(): boolean {
   const [attended, setAttended] = useState(isPageAttended);
   useEffect(() => {
@@ -68,40 +72,41 @@ export function usePageAttended(): boolean {
     window.addEventListener("focus", update);
     window.addEventListener("blur", update);
     document.addEventListener("visibilitychange", update);
+    const timer = window.setInterval(update, PAGE_ATTENDED_POLL_MS);
     update();
     return () => {
       window.removeEventListener("focus", update);
       window.removeEventListener("blur", update);
       document.removeEventListener("visibilitychange", update);
+      window.clearInterval(timer);
     };
   }, []);
   return attended;
 }
 
-/** 同じセッションへ送り直すまでの間。サーバーが次の周回で印を消すまでの重複を抑える */
+const PAGE_ATTENDED_POLL_MS = 1000;
+
+/**
+ * 印が残っている間に送り直す間隔。サーバーは次の周回 (1秒) で印を消すので、ふつうは1回で済む。
+ * 送り直すのは、切断中で送れなかったときと、送った直後に印が付き直したとき
+ */
 const RESEND_INTERVAL_MS = 3000;
 
-/** 見ているセッションに印が付いたら、見たことをサーバーへ送る */
+/** 見ているセッションに印が付いたら、見たことをサーバーへ送る。印が消えるまで送り直す */
 export function useMarkAttendedSessionSeen(
   attendingSessionId: string | null,
   unseenDone: ReadonlySet<string>,
   markSessionSeen: (sessionId: string) => void
 ): void {
-  const lastSentRef = useRef<{ sessionId: string; at: number } | null>(null);
   const needsMark =
     attendingSessionId !== null && unseenDone.has(attendingSessionId);
   useEffect(() => {
     if (!needsMark || attendingSessionId === null) return;
-    const now = Date.now();
-    const last = lastSentRef.current;
-    if (
-      last &&
-      last.sessionId === attendingSessionId &&
-      now - last.at < RESEND_INTERVAL_MS
-    ) {
-      return;
-    }
-    lastSentRef.current = { sessionId: attendingSessionId, at: now };
     markSessionSeen(attendingSessionId);
+    const timer = window.setInterval(
+      () => markSessionSeen(attendingSessionId),
+      RESEND_INTERVAL_MS
+    );
+    return () => window.clearInterval(timer);
   }, [needsMark, attendingSessionId, markSessionSeen]);
 }

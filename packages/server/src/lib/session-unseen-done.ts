@@ -3,40 +3,40 @@
  *
  * 席を外している間に作業を終えたセッションは、一覧では他の「あなたの番」(IDLE) と
  * 同じ札になり、紛れて見落とされる。人がそのセッションを開くまで残る印を一覧の行に出す
- * (web の session-sections.ts / SessionListRow.tsx)。
+ * (webのsession-sections.ts / SessionListRow.tsx)。
  *
  * ## 「終わった」の決め方
  *
- * 作業中 (TOOL / THINK) から IDLE に移ったことを、遷移を見張って記録するのではなく、
+ * 作業中 (TOOL / THINK) からIDLEに移ったことを、遷移を見張って記録するのではなく、
  * 読むたびに状態から求める:
  *
- *   いまの状態が IDLE か ERR で、かつ人が最後に見た時刻 (seen_at) より後に会話の
- *   レコードが JSONL transcript にある
+ *   いまの状態がIDLEかERRで、かつ人が最後に見た時刻 (seen_at) より後に会話の
+ *   レコードがJSONL transcriptにある
  *
- * 遷移を見張らないのは、状態を読む previews がクライアントの接続ごとの polling でしか
+ * 遷移を見張らないのは、状態を読むpreviewsがクライアントの接続ごとのpollingでしか
  * 動かないため。ブラウザを閉じて席を外している間 (印が要るまさにその間) は誰も状態を
  * 読まないので、遷移は見逃される。サーバーの再起動でも直前の状態を失う。会話の記録は
  * 残るので、戻ってきて最初に読んだときに印が付く。
  *
- * - 対象の状態は IDLE と ERR。ERR はセッション自体が壊れた画面 (bridge-collector.ts の
+ * - 対象の状態はIDLEとERR。ERRはセッション自体が壊れた画面 (bridge-collector.tsの
  *   detectStatus) で、終わり方の1つとして見るまで残す。AWAITING (確認待ち) は札が
  *   既に別にあり、人の判断を待っているので「終わった」に含めない。READY (会話が無い)、
  *   STOP、作業中も含めない
- * - 会話のレコードかどうかと mtime の扱いは手動の休止と同じ (transcript-conversation-since.ts)。
- *   mtime は読みに行くかの門にだけ使う
- * - 判定はここ (isUnseenDone) 1か所に寄せる。Claude Code の Stop hook で「終わった」を
+ * - 会話のレコードかどうかとmtimeの扱いは手動の休止と同じ (transcript-conversation-since.ts)。
+ *   mtimeは読みに行くかの門にだけ使う
+ * - 判定はここ (isUnseenDone) 1か所に寄せる。Claude CodeのStop hookで「終わった」を
  *   受け取れるようになったら、ここを差し替える
  *
  * ## 「見た」の決め方と保存
  *
- * - クライアントは、人がいま前に出して見ているセッションに印が付いたら session:seen を送る
- *   (web の lib/attending-session.ts)。開いているセッションが終わっても印は残らない
- * - 保存はサーバーの SQLite (sessions.seen_at)。PCで見たらモバイルでも消え、サーバーの
+ * - クライアントは、人がいま前に出して見ているセッションに印が付いたらsession:seenを送る
+ *   (webのlib/attending-session.ts)。開いているセッションが終わっても印は残らない
+ * - 保存はサーバーのSQLite (sessions.seen_at)。PCで見たらモバイルでも消え、サーバーの
  *   再起動とリロードをまたいで残る。比べる時刻はどれもサーバーの機械の時計
- * - tmux セッションを新しく起こしたとき (起動・再起動・復元) は seen_at を今にする (upsertSession)。
- *   起こす前の古い transcript で印が付かないように。サーバーの再起動で既存のセッションを
- *   見つけ直す経路は upsert を通らないので、seen_at は残る
- * - 印は previews の unseenDone で毎秒配る。session:seen のあとは次の周回で全クライアントから消える
+ * - tmuxセッションを新しく起こしたとき (起動・再起動・復元) はseen_atを今にする (upsertSession)。
+ *   起こす前の古いtranscriptで印が付かないように。サーバーの再起動で既存のセッションを
+ *   見つけ直す経路はupsertを通らないので、seen_atは残る
+ * - 印はpreviewsのunseenDoneで毎秒配る。session:seenのあとは次の周回で全クライアントから消える
  */
 
 import type { BridgeSessionStatus } from "@ark/shared";
@@ -48,18 +48,18 @@ export function isFinishedStatus(status: BridgeSessionStatus): boolean {
 
 export interface UnseenDoneInput {
   bridgeStatus: BridgeSessionStatus;
-  /** 人が最後に見た時刻。記録が無ければ null */
+  /** 人が最後に見た時刻。記録が無ければnull */
   seenAt: number | null;
-  /** transcript の mtime。読めなければ null */
+  /** transcriptのmtime。読めなければnull */
   lastUpdatedAt: number | null;
-  /** since より後に会話のレコードが現れたか (transcript-conversation-since.ts) */
+  /** sinceより後に会話のレコードが現れたか (transcript-conversation-since.ts) */
   hasConversationSince: (since: number) => boolean;
 }
 
 /** 終わったが、まだ見ていないか。「終わった」の判定はここだけで行う */
 export function isUnseenDone(input: UnseenDoneInput): boolean {
   if (!isFinishedStatus(input.bridgeStatus)) return false;
-  // 記録が無い行は upsertSession を通っていない古い行だけ。見たものとして扱う
+  // 記録が無い行はupsertSessionを通っていない古い行だけ。見たものとして扱う
   if (input.seenAt === null) return false;
   if (input.lastUpdatedAt === null || input.lastUpdatedAt <= input.seenAt) {
     return false;
@@ -74,7 +74,7 @@ export interface SessionUnseenDoneDeps {
   now?: () => number;
 }
 
-/** previews の各セッションに unseenDone を求める。sessionId → 印の有無 */
+/** previewsの各セッションにunseenDoneを求める。sessionId → 印の有無 */
 export function resolveUnseenDone(
   previews: ReadonlyArray<{
     sessionId: string;
@@ -101,7 +101,7 @@ export function resolveUnseenDone(
   return result;
 }
 
-/** session:seen の処理。payload は外部入力なので形を確かめてから使う */
+/** session:seenの処理。payloadは外部入力なので形を確かめてから使う */
 export function handleSessionSeen(
   payload: unknown,
   deps: SessionUnseenDoneDeps

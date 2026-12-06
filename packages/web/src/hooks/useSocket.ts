@@ -221,8 +221,8 @@ interface UseSocketReturn {
   /** 手動で休止にする / 休止から戻す */
   setSessionRested: (sessionId: string, rested: boolean) => void;
   /**
-   * 終わったが、まだ見ていない sessionId (server の session-unseen-done.ts)。
-   * session:previews から毎回置き換える
+   * 終わったが、まだ見ていないsessionId (serverのsession-unseen-done.ts)。
+   * session:previewsから毎回置き換える
    */
   sessionUnseenDone: ReadonlySet<string>;
   /** 人がセッションを見たことをサーバーへ送る (lib/attending-session.ts) */
@@ -876,7 +876,7 @@ export function useSocket(options: UseSocketOptions = {}): UseSocketReturn {
         const next = new Set(
           previews.filter(p => p.unseenDone).map(p => p.sessionId)
         );
-        // 中身が同じなら前の Set を返し、一覧を描き直させない
+        // 中身が同じなら前のSetを返し、一覧を描き直させない
         if (next.size === prev.size && [...next].every(id => prev.has(id))) {
           return prev;
         }
@@ -1346,7 +1346,7 @@ export function useSocket(options: UseSocketOptions = {}): UseSocketReturn {
   }, []);
 
   const markSessionSeen = useCallback((sessionId: string) => {
-    // 切断中に送ると Socket.IO が溜めて再接続後に送り、誰も見ていない印まで消す
+    // 切断中に送るとSocket.IOが溜めて再接続後に送り、誰も見ていない印まで消す
     const socket = socketRef.current;
     if (!socket?.connected) return;
     socket.emit("session:seen", { sessionId });

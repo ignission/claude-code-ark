@@ -160,7 +160,7 @@ interface MobileLayoutProps {
   sessionPrStatuses: Map<string, SessionPrStatus>;
   /** sessionId → 未完了の分岐TODOの件数 */
   sessionTodoCounts?: Map<string, number>;
-  /** 終わったがまだ見ていない sessionId (いま見ているものは除いたもの) */
+  /** 終わったがまだ見ていないsessionId (いま見ているものは除いたもの) */
   sessionUnseenDone?: ReadonlySet<string>;
   /** 「TODO」モードの本文。他の worktree の見出しからセッションを開く操作を受け取る */
   renderTodoPane?: (

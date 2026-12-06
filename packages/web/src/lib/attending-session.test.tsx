@@ -125,26 +125,36 @@ describe("useMarkAttendedSessionSeen", () => {
     expect(mark).toHaveBeenCalledWith("s1");
   });
 
-  it("サーバーが印を消すまでの間は、同じセッションへ送り直さない", () => {
+  it("印が付き直すたびに送る", () => {
     const mark = vi.fn();
     act(() =>
       root.render(<Probe attending="s1" unseen={new Set(["s1"])} mark={mark} />)
     );
-    // 次の周回で印がまだ残っている (別の Set で届く)
     act(() =>
       root.render(<Probe attending="s1" unseen={new Set()} mark={mark} />)
     );
+    act(() =>
+      root.render(<Probe attending="s1" unseen={new Set(["s1"])} mark={mark} />)
+    );
+    expect(mark).toHaveBeenCalledTimes(2);
+  });
+
+  it("届かず印が残っていれば送り直し、消えたら止める", () => {
+    const mark = vi.fn();
+    act(() =>
+      root.render(<Probe attending="s1" unseen={new Set(["s1"])} mark={mark} />)
+    );
+    // 次の周回でも印が残っている (別のSetで届く)。間隔より前には送り直さない
     act(() =>
       root.render(<Probe attending="s1" unseen={new Set(["s1"])} mark={mark} />)
     );
     expect(mark).toHaveBeenCalledTimes(1);
-    vi.advanceTimersByTime(3_000);
+    act(() => vi.advanceTimersByTime(3_000));
+    expect(mark).toHaveBeenCalledTimes(2);
     act(() =>
       root.render(<Probe attending="s1" unseen={new Set()} mark={mark} />)
     );
-    act(() =>
-      root.render(<Probe attending="s1" unseen={new Set(["s1"])} mark={mark} />)
-    );
+    act(() => vi.advanceTimersByTime(10_000));
     expect(mark).toHaveBeenCalledTimes(2);
   });
 });

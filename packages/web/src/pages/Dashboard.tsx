@@ -257,7 +257,11 @@ export default function Dashboard() {
     selectedSessionId,
     selectedExists:
       selectedSessionId !== null && sessions.has(selectedSessionId),
-    mobileActiveTab,
+    // MobileLayoutと同じく、画面の登録が無ければ画面のタブはセッションのタブとして扱う
+    mobileActiveTab:
+      mobileActiveTab === "screen" && screens.length === 0
+        ? "session"
+        : mobileActiveTab,
     mobileSessionSubView,
     pageAttended,
   });
