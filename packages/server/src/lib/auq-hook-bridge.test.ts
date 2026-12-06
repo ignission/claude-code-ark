@@ -28,6 +28,7 @@ import {
   BOARD_SESSION_START_HOOK_FILENAME,
 } from "./board-session-start-hook.js";
 import { getDataDir } from "./paths.js";
+import { SESSION_HOOK_EVENTS } from "./session-hook-status.js";
 
 const mockedGetDataDir = vi.mocked(getDataDir);
 const tempDirs: string[] = [];
@@ -49,23 +50,49 @@ afterEach(() => {
 });
 
 describe("AuqHookBridge - hooks settings", () => {
+  it("状態の hook を各イベントに足す (claude を止めない・出力を捨てる・セッション id は環境変数)", () => {
+    createDataDir();
+    const settingsPath = new AuqHookBridge().writeSettingsFile(4012);
+    const settings = JSON.parse(fs.readFileSync(settingsPath, "utf-8"));
+    for (const event of SESSION_HOOK_EVENTS) {
+      const entries = settings.hooks[event] as Array<{
+        matcher?: string;
+        hooks: Array<{ command: string }>;
+      }>;
+      const status = entries[entries.length - 1];
+      // matcher 無し = すべての道具・すべての source で発火する
+      expect(status.matcher).toBeUndefined();
+      const command = status.hooks[0].command;
+      expect(command).toContain(
+        '/api/internal/session-hook?ark_session=${ARK_SESSION_ID:-}"'
+      );
+      expect(command).toContain("-m 2");
+      expect(command).toMatch(/>\/dev\/null 2>&1 \|\| true$/);
+    }
+    // AUQ の hook は従来どおり残す (起動済みのセッションとの互換)
+    expect(settings.hooks.PreToolUse[0].matcher).toBe("AskUserQuestion");
+  });
+
   it("SessionStart と PreToolUse を同じ妥当な settings JSON に 0600 で書く", () => {
     const dataDir = createDataDir();
     const settingsPath = new AuqHookBridge().writeSettingsFile(4012);
     const settings = JSON.parse(fs.readFileSync(settingsPath, "utf-8"));
 
-    expect(Object.keys(settings.hooks)).toEqual(["SessionStart", "PreToolUse"]);
-    expect(settings.hooks.SessionStart).toEqual([
-      {
-        hooks: [
-          {
-            type: "command",
-            command: `/bin/sh '${path.join(dataDir, BOARD_SESSION_START_HOOK_FILENAME)}'`,
-          },
-        ],
-      },
+    expect(Object.keys(settings.hooks)).toEqual([
+      "SessionStart",
+      "PreToolUse",
+      ...SESSION_HOOK_EVENTS.filter(
+        e => e !== "SessionStart" && e !== "PreToolUse"
+      ),
     ]);
-    expect(settings.hooks.PreToolUse).toHaveLength(1);
+    expect(settings.hooks.SessionStart[0]).toEqual({
+      hooks: [
+        {
+          type: "command",
+          command: `/bin/sh '${path.join(dataDir, BOARD_SESSION_START_HOOK_FILENAME)}'`,
+        },
+      ],
+    });
     expect(settings.hooks.PreToolUse[0].matcher).toBe("AskUserQuestion");
     expect(settings.hooks.PreToolUse[0].hooks[0].command).toContain(
       "/api/internal/auq-event"

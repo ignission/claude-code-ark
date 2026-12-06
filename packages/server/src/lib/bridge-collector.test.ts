@@ -334,6 +334,93 @@ describe("bridge-collector - /clear 直後を待機にする", () => {
     expect(read).not.toHaveBeenCalled();
   });
 
+  it("hook の記録があれば画面より hook を採る", () => {
+    const now = 20_000;
+    const record = {
+      pid: 1,
+      tmuxSessionName: "ark-x",
+      cwd: "/repo",
+      state: "waiting" as const,
+      sessionId: "c1",
+      updatedAt: 10_000,
+    };
+    const hook = (
+      activity: "thinking" | "tool" | "awaiting" | "idle",
+      cliRecord: typeof record | null = record
+    ) => ({
+      entry: {
+        activity,
+        at: 10_000,
+        claudeSessionId: "c1",
+        stoppedAt: null,
+        backgroundTasks: 0,
+      },
+      cliRecord,
+      cliSupported: true,
+      now,
+    });
+    // 画面は入力待ちに見えても、hook が許可待ちと言えば AWAITING
+    expect(
+      analyzeBridgeStatus(
+        AFTER_CLEAR_SCREEN,
+        false,
+        "waiting",
+        () => "has-conversation",
+        hook("awaiting")
+      ).status
+    ).toBe("AWAITING");
+    // hook の idle (SessionStart 直後) は会話が無ければ READY に倒す
+    expect(
+      analyzeBridgeStatus(
+        AFTER_CLEAR_SCREEN,
+        false,
+        "idle",
+        () => "no-conversation",
+        hook("idle", { ...record, state: "idle" })
+      ).status
+    ).toBe("READY");
+    // Stop より前に書かれた古い busy では格上げしない
+    expect(
+      analyzeBridgeStatus(
+        AFTER_CLEAR_SCREEN,
+        false,
+        "busy",
+        () => "has-conversation",
+        hook("idle", { ...record, state: "busy", updatedAt: 9_000 })
+      ).status
+    ).toBe("IDLE");
+    // Stop より後の busy (裏のサブエージェント) では従来どおり格上げする
+    expect(
+      analyzeBridgeStatus(
+        AFTER_CLEAR_SCREEN,
+        false,
+        "busy",
+        () => "has-conversation",
+        hook("idle", { ...record, state: "busy", updatedAt: 11_000 })
+      ).status
+    ).toBe("TOOL");
+    // claude が死んだ (状態ファイルが無い) なら hook を捨てて画面で決める
+    expect(
+      analyzeBridgeStatus(
+        AFTER_CLEAR_SCREEN,
+        false,
+        null,
+        () => "has-conversation",
+        hook("tool", null)
+      ).status
+    ).toBe("IDLE");
+    // STOP は hook より優先する
+    expect(
+      analyzeBridgeStatus(
+        AFTER_CLEAR_SCREEN,
+        true,
+        "waiting",
+        () => "has-conversation",
+        hook("awaiting")
+      ).status
+    ).toBe("STOP");
+  });
+
   it("IDLE 以外は transcript が空でも格下げしない", () => {
     const empty = () => "no-conversation" as const;
     // AWAITING (許諾プロンプト): ユーザーの操作が要る

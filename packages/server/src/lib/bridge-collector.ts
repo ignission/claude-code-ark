@@ -4,6 +4,10 @@
  * tmux capture-pane の最新出力からセッションの状態 (TOOL/THINK/AWAITING/IDLE/ERR) と
  * 「現在やっていること」の1行サマリ、ライブストリーム用の構造化行を抽出する。
  *
+ * 状態の正本は Claude Code の hook (`session-hook-status.ts`) で、ここの画面判定
+ * (`detectStatus` / `detectAwaiting`) は hook がまだ来ていないか、hook の主張が
+ * 崩れたときの予備。両者の合わせ方は `decideSessionStatus` にまとめてある。
+ *
  * Bridge ダッシュボード専用の解析ロジック。既存 SessionOrchestrator の
  * getAllPreviews と似ているが、Bridge 用に「最後の数行」をストリームとして
  * 並べる必要があるためここに別実装する。
@@ -26,6 +30,12 @@ import {
   mergeCliSessionState,
 } from "./cli-session-status.js";
 import { db } from "./database.js";
+import {
+  cliStateForMerge,
+  type HookStatusEntry,
+  resolveHookStatus,
+  sessionHookStatusStore,
+} from "./session-hook-status.js";
 import { sessionOrchestrator } from "./session-orchestrator.js";
 import { tmuxManager } from "./tmux-manager.js";
 import { TmuxReadFailureReporter } from "./tmux-read-result.js";
@@ -76,6 +86,65 @@ function resolveIdleStatus(
   return readTranscript() === "no-conversation" ? "READY" : screen;
 }
 
+/** hook による判定に要るもの。渡されなければ従来どおり画面と状態ファイルだけで決める */
+export interface HookStatusContext {
+  entry: HookStatusEntry | null;
+  cliRecord: CliSessionRecord | null;
+  /** CLI の状態ファイルを読める環境か (`/proc` があるか) */
+  cliSupported: boolean;
+  now: number;
+}
+
+/**
+ * 画面の状態に、hook の記録と CLI の状態ファイルを重ねて最終の状態を出す。
+ *
+ * 1. hook が状態を言えればそれを採り、言えなければ画面の状態 (`resolveHookStatus`)
+ * 2. IDLE なら、transcript に会話が無いとき READY に倒す (`resolveIdleStatus`)
+ * 3. CLI が busy なら作業中に格上げする (`mergeCliSessionState`)。hook が Stop を
+ *    受けたあとに残る古い busy では格上げしない
+ *
+ * STOP と画面の取得失敗 (ERR) は呼び出し側で先に決める。
+ */
+function decideSessionStatus(
+  screen: BridgeSessionStatus,
+  previewText: string,
+  cliState: CliSessionState | null,
+  readTranscript: () => TranscriptConversationState,
+  hook: HookStatusContext | null
+): BridgeSessionStatus {
+  const hookStatus = hook
+    ? resolveHookStatus({
+        entry: hook.entry,
+        cliSupported: hook.cliSupported,
+        cliRecord: hook.cliRecord,
+        screen,
+        now: hook.now,
+      })
+    : null;
+  const status = resolveIdleStatus(
+    hookStatus ?? screen,
+    previewText,
+    readTranscript
+  );
+  const mergeState = hook
+    ? cliStateForMerge(hookStatus, hook.entry, hook.cliRecord)
+    : cliState;
+  return mergeCliSessionState(status, mergeState);
+}
+
+/** collector の経路で使う hook の判定材料 */
+function hookContextFor(
+  sessionId: string,
+  cliRecord: CliSessionRecord | null
+): HookStatusContext {
+  return {
+    entry: sessionHookStatusStore.get(sessionId),
+    cliRecord,
+    cliSupported: process.platform === "linux",
+    now: Date.now(),
+  };
+}
+
 /**
  * Bridge 用にセッション一覧を組み立てる。
  *
@@ -119,17 +188,19 @@ export function collectBridgeSessions(): BridgeSession[] {
       // tmux 停止・セッション消失などの取得失敗を、空画面の READY と区別する。
       status = "ERR";
     } else {
-      status = resolveIdleStatus(analysis.status, previewText, () =>
-        readTranscriptConversationState(
-          ms.worktreePath,
-          sessionOrchestrator.getSessionConfigDir(ms.id),
-          cliRecord?.sessionId ?? null
-        )
+      status = decideSessionStatus(
+        analysis.status,
+        previewText,
+        cliRecord?.state ?? null,
+        () =>
+          readTranscriptConversationState(
+            ms.worktreePath,
+            sessionOrchestrator.getSessionConfigDir(ms.id),
+            cliRecord?.sessionId ?? null
+          ),
+        hookContextFor(ms.id, cliRecord)
       );
     }
-    // 画面に進行中の行が無くても、CLI が busy を書いていれば「作業中」に格上げする
-    // (subagent だけが動いているあいだ、本体は入力待ちに戻って行が消える)
-    status = mergeCliSessionState(status, cliRecord?.state ?? null);
     result.push({
       id: ms.id,
       name: deriveDisplayName(ms.worktreePath, ms.repoPath),
@@ -168,19 +239,29 @@ export function collectBridgeSessions(): BridgeSession[] {
  * readTranscript は「現行 transcript に会話があるか」を返す遅延読み取り
  * (resolveIdleStatus 参照)。渡されなければ判定できない扱いになり、従来どおり
  * 画面だけで決まる。
+ *
+ * hook は hook の記録と状態ファイル (decideSessionStatus 参照)。渡されなければ
+ * hook を使わない。STOP のセッションでは使わない。
  */
 export function analyzeBridgeStatus(
   raw: string,
   sessionStopped: boolean,
   cliState: CliSessionState | null = null,
-  readTranscript: () => TranscriptConversationState = () => "unknown"
+  readTranscript: () => TranscriptConversationState = () => "unknown",
+  hook: HookStatusContext | null = null
 ): { status: BridgeSessionStatus; previewText: string } {
   const analysis = analyzePane(raw);
   const previewText = extractPreviewText(raw, 12);
   const status = sessionStopped
     ? "STOP"
-    : resolveIdleStatus(analysis.status, previewText, readTranscript);
-  return { status: mergeCliSessionState(status, cliState), previewText };
+    : decideSessionStatus(
+        analysis.status,
+        previewText,
+        cliState,
+        readTranscript,
+        hook
+      );
+  return { status, previewText };
 }
 
 /**
@@ -232,7 +313,7 @@ export function collectGridSnapshots(maxLines = 12): SessionGridSnapshot[] {
     const analysis = raw ? analyzePane(raw) : EMPTY_ANALYSIS;
     const previewText = raw ? extractPreviewText(raw, maxLines) : "";
     const cliRecord = readCliSessionRecord(ms);
-    // collectBridgeSessions と同じ READY 判定を適用
+    // collectBridgeSessions と同じ判定 (hook → READY → CLI の busy による格上げ)
     let status: BridgeSessionStatus;
     if (ms.status === "stopped") {
       status = "STOP";
@@ -240,16 +321,19 @@ export function collectGridSnapshots(maxLines = 12): SessionGridSnapshot[] {
       // tmux 停止・セッション消失などの取得失敗を、空画面の READY と区別する。
       status = "ERR";
     } else {
-      status = resolveIdleStatus(analysis.status, previewText, () =>
-        readTranscriptConversationState(
-          ms.worktreePath,
-          sessionOrchestrator.getSessionConfigDir(ms.id),
-          cliRecord?.sessionId ?? null
-        )
+      status = decideSessionStatus(
+        analysis.status,
+        previewText,
+        cliRecord?.state ?? null,
+        () =>
+          readTranscriptConversationState(
+            ms.worktreePath,
+            sessionOrchestrator.getSessionConfigDir(ms.id),
+            cliRecord?.sessionId ?? null
+          ),
+        hookContextFor(ms.id, cliRecord)
       );
     }
-    // collectBridgeSessions と同じ格上げ (subagent 実行中を「あなたの番」にしない)
-    status = mergeCliSessionState(status, cliRecord?.state ?? null);
     result.push({
       sessionId: ms.id,
       repoPath: ms.repoPath ?? ms.worktreePath,

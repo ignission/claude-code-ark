@@ -1,0 +1,460 @@
+import { describe, expect, it } from "vitest";
+import {
+  applySessionHookEvent,
+  cliStateForMerge,
+  type HookStatusEntry,
+  type HookStatusInput,
+  parseSessionHookPayload,
+  resolveHookSessionId,
+  resolveHookStatus,
+  SCREEN_STALE_MS,
+  type SessionHookEvent,
+  SessionHookStatusStore,
+} from "./session-hook-status.js";
+
+const CLAUDE_ID = "063cd8ed-e8d0-4dc1-9c51-1533684444a9";
+
+function ev(
+  event: string,
+  extra: Partial<SessionHookEvent> = {}
+): SessionHookEvent {
+  return {
+    event,
+    claudeSessionId: CLAUDE_ID,
+    cwd: "/repo",
+    toolName: null,
+    agentId: null,
+    source: null,
+    backgroundTasks: 0,
+    ...extra,
+  };
+}
+
+/** イベントを順に当てて、最後の記録を返す */
+function run(
+  events: SessionHookEvent[],
+  start = 1_000
+): HookStatusEntry | null {
+  let entry: HookStatusEntry | null = null;
+  events.forEach((e, i) => {
+    entry = applySessionHookEvent(entry, e, start + i * 100);
+  });
+  return entry;
+}
+
+describe("parseSessionHookPayload", () => {
+  it("2.1.337 の Stop の JSON から判定に使う欄だけを取る", () => {
+    const parsed = parseSessionHookPayload({
+      session_id: CLAUDE_ID,
+      transcript_path: "/x.jsonl",
+      cwd: "/repo",
+      hook_event_name: "Stop",
+      stop_hook_active: false,
+      last_assistant_message: "done",
+      background_tasks: [{ id: "t1", type: "subagent", status: "running" }],
+      session_crons: [],
+    });
+    expect(parsed).toEqual({
+      event: "Stop",
+      claudeSessionId: CLAUDE_ID,
+      cwd: "/repo",
+      toolName: null,
+      agentId: null,
+      source: null,
+      backgroundTasks: 1,
+    });
+  });
+
+  it("イベント名が無い・オブジェクトでなければ null", () => {
+    expect(parseSessionHookPayload(null)).toBeNull();
+    expect(parseSessionHookPayload("Stop")).toBeNull();
+    expect(parseSessionHookPayload({ session_id: CLAUDE_ID })).toBeNull();
+  });
+});
+
+describe("applySessionHookEvent", () => {
+  it("1 ターン: 送信 → 道具 → 結果 → 終了", () => {
+    expect(run([ev("UserPromptSubmit")])?.activity).toBe("thinking");
+    expect(
+      run([ev("UserPromptSubmit"), ev("PreToolUse", { toolName: "Bash" })])
+        ?.activity
+    ).toBe("tool");
+    expect(
+      run([
+        ev("UserPromptSubmit"),
+        ev("PreToolUse", { toolName: "Bash" }),
+        ev("PostToolUse", { toolName: "Bash" }),
+      ])?.activity
+    ).toBe("thinking");
+    const done = run([
+      ev("UserPromptSubmit"),
+      ev("PreToolUse", { toolName: "Bash" }),
+      ev("PostToolUse", { toolName: "Bash" }),
+      ev("Stop"),
+    ]);
+    expect(done).toMatchObject({ activity: "idle", stoppedAt: 1_300 });
+  });
+
+  it("許可の画面と AskUserQuestion は awaiting", () => {
+    expect(
+      run([
+        ev("UserPromptSubmit"),
+        ev("PreToolUse", { toolName: "Bash" }),
+        ev("PermissionRequest", { toolName: "Bash" }),
+      ])?.activity
+    ).toBe("awaiting");
+    expect(
+      run([
+        ev("UserPromptSubmit"),
+        ev("PreToolUse", { toolName: "AskUserQuestion" }),
+      ])?.activity
+    ).toBe("awaiting");
+  });
+
+  it("失敗した道具の後も作業中、API エラーでの終了 (StopFailure) は idle", () => {
+    expect(run([ev("PreToolUse"), ev("PostToolUseFailure")])?.activity).toBe(
+      "thinking"
+    );
+    expect(run([ev("UserPromptSubmit"), ev("StopFailure")])).toMatchObject({
+      activity: "idle",
+      stoppedAt: 1_100,
+    });
+  });
+
+  it("次のターンが始まれば stoppedAt は消える", () => {
+    const entry = run([
+      ev("UserPromptSubmit"),
+      ev("Stop"),
+      ev("UserPromptSubmit"),
+    ]);
+    expect(entry).toMatchObject({ activity: "thinking", stoppedAt: null });
+  });
+
+  it("Stop の時点で裏に残っていた作業の数を持つ", () => {
+    expect(
+      run([ev("UserPromptSubmit"), ev("Stop", { backgroundTasks: 2 })])
+        ?.backgroundTasks
+    ).toBe(2);
+  });
+
+  it("/clear: SessionEnd で捨て、SessionStart(clear) で idle から始め直す", () => {
+    const working = run([ev("UserPromptSubmit")]);
+    expect(applySessionHookEvent(working, ev("SessionEnd"), 2_000)).toBeNull();
+    const restarted = run([
+      ev("UserPromptSubmit"),
+      ev("SessionEnd"),
+      ev("SessionStart", { source: "clear", claudeSessionId: "new-id" }),
+    ]);
+    expect(restarted).toMatchObject({
+      activity: "idle",
+      stoppedAt: null,
+      claudeSessionId: "new-id",
+    });
+  });
+
+  it("自動 compact の SessionStart は作業中のターンを崩さない", () => {
+    expect(
+      run([ev("UserPromptSubmit"), ev("SessionStart", { source: "compact" })])
+        ?.activity
+    ).toBe("thinking");
+    expect(run([ev("SessionStart", { source: "compact" })])).toBeNull();
+  });
+
+  it("サブエージェントの道具は採らず、許可と質問だけ採る", () => {
+    const stopped = run([ev("UserPromptSubmit"), ev("Stop")]);
+    // 本体が止まったあと裏のサブエージェントが道具を使っても idle のまま
+    expect(
+      applySessionHookEvent(
+        stopped,
+        ev("PreToolUse", { toolName: "Bash", agentId: "a1" }),
+        5_000
+      )
+    ).toBe(stopped);
+    // 本体の awaiting をサブエージェントの道具が消さない
+    const awaiting = run([ev("PermissionRequest", { toolName: "Bash" })]);
+    expect(
+      applySessionHookEvent(
+        awaiting,
+        ev("PostToolUse", { agentId: "a1" }),
+        5_000
+      )?.activity
+    ).toBe("awaiting");
+    // サブエージェントの許可と質問はユーザーの操作が要る
+    expect(
+      applySessionHookEvent(
+        stopped,
+        ev("PermissionRequest", { agentId: "a1" }),
+        5_000
+      )?.activity
+    ).toBe("awaiting");
+    expect(
+      applySessionHookEvent(
+        stopped,
+        ev("PreToolUse", { toolName: "AskUserQuestion", agentId: "a1" }),
+        5_000
+      )?.activity
+    ).toBe("awaiting");
+  });
+
+  it("本体の Stop の後に来る SubagentStop や知らないイベントは無視する", () => {
+    const stopped = run([ev("UserPromptSubmit"), ev("Stop")]);
+    expect(
+      applySessionHookEvent(stopped, ev("SubagentStop", { agentId: "a" }), 9)
+    ).toBe(stopped);
+    expect(applySessionHookEvent(stopped, ev("Notification"), 9)).toBe(stopped);
+  });
+});
+
+function entry(
+  activity: HookStatusEntry["activity"],
+  at = 10_000,
+  extra: Partial<HookStatusEntry> = {}
+): HookStatusEntry {
+  return {
+    activity,
+    at,
+    claudeSessionId: CLAUDE_ID,
+    stoppedAt: null,
+    backgroundTasks: 0,
+    ...extra,
+  };
+}
+
+function cli(
+  state: "busy" | "waiting" | "idle",
+  updatedAt: number,
+  sessionId: string | null = CLAUDE_ID
+) {
+  return { state, updatedAt, sessionId };
+}
+
+function resolve(input: Partial<HookStatusInput>) {
+  return resolveHookStatus({
+    entry: null,
+    cliSupported: true,
+    cliRecord: null,
+    screen: "IDLE",
+    now: 20_000,
+    ...input,
+  });
+}
+
+describe("resolveHookStatus (状態ファイルを読める環境)", () => {
+  it("hook がまだ来ていなければ何も言わない (画面判定へ)", () => {
+    expect(resolve({ cliRecord: cli("busy", 1) })).toBeNull();
+  });
+
+  it("hook の主張を状態に写す", () => {
+    const record = cli("busy", 9_000);
+    expect(resolve({ entry: entry("thinking"), cliRecord: record })).toBe(
+      "THINK"
+    );
+    expect(resolve({ entry: entry("tool"), cliRecord: record })).toBe("TOOL");
+    expect(
+      resolve({ entry: entry("awaiting"), cliRecord: cli("waiting", 9_000) })
+    ).toBe("AWAITING");
+    expect(
+      resolve({ entry: entry("idle"), cliRecord: cli("idle", 9_000) })
+    ).toBe("IDLE");
+  });
+
+  it("画面判定が拾えない許可の画面も、hook なら待ちと出す", () => {
+    expect(
+      resolve({
+        entry: entry("awaiting"),
+        cliRecord: cli("waiting", 10_001),
+        screen: "IDLE",
+      })
+    ).toBe("AWAITING");
+  });
+
+  it("Esc で中断 (Stop が来ない): 状態ファイルの idle が新しければ hook を捨てる", () => {
+    for (const activity of ["thinking", "tool", "awaiting"] as const) {
+      expect(
+        resolve({ entry: entry(activity), cliRecord: cli("idle", 10_500) })
+      ).toBeNull();
+    }
+  });
+
+  it("hook より古い idle では捨てない (状態ファイルの更新が遅れているだけ)", () => {
+    expect(
+      resolve({ entry: entry("thinking"), cliRecord: cli("idle", 9_999) })
+    ).toBe("THINK");
+  });
+
+  it("許可したあと (PostToolUse まで hook が無い): 新しい busy で作業中に戻す", () => {
+    expect(
+      resolve({ entry: entry("awaiting"), cliRecord: cli("busy", 10_200) })
+    ).toBe("TOOL");
+  });
+
+  it("hook を取りこぼした許可の画面: 新しい waiting で待ちにする", () => {
+    expect(
+      resolve({ entry: entry("tool"), cliRecord: cli("waiting", 10_200) })
+    ).toBe("AWAITING");
+  });
+
+  it("hook は idle でも、新しい waiting なら待ち (UserPromptSubmit を経ないターン)", () => {
+    expect(
+      resolve({ entry: entry("idle"), cliRecord: cli("waiting", 10_500) })
+    ).toBe("AWAITING");
+    // idle の hook を状態ファイルの idle で捨てはしない
+    expect(
+      resolve({ entry: entry("idle"), cliRecord: cli("idle", 10_500) })
+    ).toBe("IDLE");
+  });
+
+  it("claude のクラッシュ・終了 (生きた状態ファイルが無い) では hook を捨てる", () => {
+    expect(resolve({ entry: entry("tool"), cliRecord: null })).toBeNull();
+    expect(resolve({ entry: entry("idle"), cliRecord: null })).toBeNull();
+  });
+
+  it("hook の無い claude を手で起動し直した (会話 id が違う) なら hook を捨てる", () => {
+    expect(
+      resolve({
+        entry: entry("tool"),
+        cliRecord: cli("busy", 1, "another-session"),
+      })
+    ).toBeNull();
+  });
+
+  it("画面に claude 自体の異常 (ERR) が出ていれば画面に譲る", () => {
+    expect(
+      resolve({
+        entry: entry("thinking"),
+        cliRecord: cli("busy", 1),
+        screen: "ERR",
+      })
+    ).toBeNull();
+  });
+});
+
+describe("resolveHookStatus (/proc の無い環境)", () => {
+  const base = { cliSupported: false, cliRecord: null } as const;
+
+  it("hook の主張をそのまま出す", () => {
+    expect(
+      resolve({ ...base, entry: entry("tool"), screen: "IDLE", now: 10_500 })
+    ).toBe("TOOL");
+  });
+
+  it("作業中なのに画面が入力待ちのまま一定時間たてば、画面判定へ戻す", () => {
+    const at = 10_000;
+    expect(
+      resolve({
+        ...base,
+        entry: entry("thinking", at),
+        screen: "IDLE",
+        now: at + SCREEN_STALE_MS,
+      })
+    ).toBe("THINK");
+    expect(
+      resolve({
+        ...base,
+        entry: entry("thinking", at),
+        screen: "READY",
+        now: at + SCREEN_STALE_MS + 1,
+      })
+    ).toBeNull();
+  });
+
+  it("idle なのに画面が作業中か待ちなら、画面判定へ戻す", () => {
+    for (const screen of ["THINK", "TOOL", "AWAITING"] as const) {
+      expect(
+        resolve({ ...base, entry: entry("idle"), screen, now: 10_100 })
+      ).toBeNull();
+    }
+    expect(
+      resolve({ ...base, entry: entry("idle"), screen: "IDLE", now: 10_100 })
+    ).toBe("IDLE");
+  });
+
+  it("awaiting なのに画面が作業中なら、許可されたとみて画面に合わせる", () => {
+    expect(
+      resolve({
+        ...base,
+        entry: entry("awaiting"),
+        screen: "TOOL",
+        now: 10_100,
+      })
+    ).toBe("TOOL");
+  });
+});
+
+describe("cliStateForMerge", () => {
+  it("Stop より前に書かれた busy では格上げしない", () => {
+    expect(
+      cliStateForMerge("IDLE", entry("idle", 10_000), cli("busy", 9_000))
+    ).toBeNull();
+  });
+
+  it("裏に作業を残した Stop なら、Stop より前の busy でも格上げする (更新時刻はターンの開始のまま)", () => {
+    expect(
+      cliStateForMerge(
+        "IDLE",
+        entry("idle", 10_000, { backgroundTasks: 1 }),
+        cli("busy", 5_000)
+      )
+    ).toBe("busy");
+  });
+
+  it("Stop より後の busy (裏のサブエージェント) では格上げする", () => {
+    expect(
+      cliStateForMerge("IDLE", entry("idle", 10_000), cli("busy", 11_000))
+    ).toBe("busy");
+  });
+
+  it("hook が何も言えないときは状態ファイルをそのまま使う", () => {
+    expect(cliStateForMerge(null, null, cli("busy", 1))).toBe("busy");
+    expect(cliStateForMerge(null, null, null)).toBeNull();
+  });
+});
+
+describe("resolveHookSessionId", () => {
+  const lookup = {
+    hasSession: (id: string) => id === "abc123",
+    sessionIdByWorktree: (cwd: string) => (cwd === "/repo" ? "byCwd" : null),
+  };
+
+  it("ARK_SESSION_ID を優先する", () => {
+    expect(resolveHookSessionId("abc123", "/repo", lookup)).toBe("abc123");
+  });
+
+  it("環境変数が無い・知らない id なら cwd で引く", () => {
+    expect(resolveHookSessionId("", "/repo", lookup)).toBe("byCwd");
+    expect(resolveHookSessionId("zzz", "/repo", lookup)).toBe("byCwd");
+    expect(resolveHookSessionId(["abc123"], "/repo", lookup)).toBe("byCwd");
+  });
+
+  it("形のおかしい id は使わない", () => {
+    expect(resolveHookSessionId("abc/../x", null, lookup)).toBeNull();
+  });
+
+  it("どちらでも引けなければ null (Ark 管理外の claude)", () => {
+    expect(resolveHookSessionId(undefined, "/elsewhere", lookup)).toBeNull();
+    expect(resolveHookSessionId(undefined, null, lookup)).toBeNull();
+  });
+});
+
+describe("SessionHookStatusStore", () => {
+  it("セッションごとに記録し、SessionEnd で消す", () => {
+    const store = new SessionHookStatusStore();
+    store.apply("s1", ev("UserPromptSubmit"), 1);
+    store.apply("s2", ev("UserPromptSubmit"), 1);
+    store.apply("s1", ev("Stop"), 5);
+    expect(store.get("s1")?.activity).toBe("idle");
+    expect(store.getStoppedAt("s1")).toBe(5);
+    expect(store.getStoppedAt("s2")).toBeNull();
+    store.apply("s2", ev("SessionEnd"), 6);
+    expect(store.get("s2")).toBeNull();
+  });
+
+  it("retainOnly で消えたセッションの記録を捨てる", () => {
+    const store = new SessionHookStatusStore();
+    store.apply("s1", ev("UserPromptSubmit"), 1);
+    store.apply("s2", ev("UserPromptSubmit"), 1);
+    store.retainOnly(["s2"]);
+    expect(store.get("s1")).toBeNull();
+    expect(store.get("s2")).not.toBeNull();
+  });
+});
