@@ -72,6 +72,12 @@
  * Ark から親へ届ける仕組み (send-keys、hook での注入など) は持たない。親が呼んだときに返すだけで、
  * CLAUDE.md の「コンテキスト機構は持たない」の内側に収まる。定義と理由は transcript-last-reply.ts。
  *
+ * 子の終わりを待ちたい親のために、task_start と task_list は子のセッションの名前 (peerName) を返す。
+ * Claude Code のセッション間メッセージの宛先で、親が `SendMessage({to: peerName, notify_when_idle: true})`
+ * を送っておくと、子のターンが終わったときに Claude Code が 1 回だけ親へ知らせる。知らせるのは
+ * Claude Code で、Ark は名前を返すだけ (読み方は cli-session-status.ts の「セッションの名前」)。
+ * 名前は子の状態ファイルに書かれるので、task_start は返すまでの上限の内側で少しだけ待つ (waitForPeerName)。
+ *
  * ## 別のリポジトリへの切り出し
  *
  * task_start の repo を指定すると、呼び出し元と別のリポジトリに子を作る (解決は task-repo.ts)。
@@ -85,7 +91,7 @@ import type {
   ManagedSession,
   Worktree,
 } from "@ark/shared";
-import type { CliSessionState } from "./cli-session-status.js";
+import type { CliSessionState, PeerNameResult } from "./cli-session-status.js";
 import { getErrorMessage } from "./errors.js";
 import { m } from "./i18n.js";
 import type { TranscriptConversationState } from "./transcript-conversation.js";
@@ -241,6 +247,31 @@ export const DEFAULT_WAIT: WaitOptions = {
  * 打ち切る 60 秒 (冒頭の「MCP の task_start は 60 秒で打ち切られる」) より前に返す
  */
 export const TASK_START_REPLY_BUDGET_MS = 40_000;
+
+/**
+ * task_start が子の名前を待つ上限。最初の文を送れたなら状態ファイルは書かれているので、
+ * 待つのは名前がまだ入っていない短い間だけ
+ */
+export const PEER_NAME_WAIT_MS = 5_000;
+
+/**
+ * 子の名前が取れるまで、deadline (時刻) を超えない範囲で読み直す。
+ * 取れたか、待っても変わらない理由 (unsupported) なら、その場で返す
+ */
+export async function waitForPeerName(
+  deps: Pick<TaskStartDeps, "sleep" | "now">,
+  read: () => PeerNameResult,
+  deadline: number,
+  intervalMs = 500
+): Promise<PeerNameResult> {
+  for (;;) {
+    const result = read();
+    if (result.name !== null || result.missing === "unsupported") return result;
+    const remaining = deadline - deps.now();
+    if (remaining <= 0) return result;
+    await deps.sleep(Math.min(intervalMs, remaining));
+  }
+}
 
 /** 1 回の観測で、送ってよい状態に見えるか */
 export function looksReadyForPrompt(state: LaunchState): boolean {

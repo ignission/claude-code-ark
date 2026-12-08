@@ -24,6 +24,9 @@ export const BOARD_SESSION_START_HOOK_FILENAME =
  * では呼ばれず (道具は遅延読み込みで、Claude は呼ぶかどうかを検討もしなかった)、
  * 「作業を終えるたびに」「ToolSearch で読み込んで」「忘れて省かない」まで書いて呼ばれた。
  * 単なる質問への回答では呼ばれないことも確かめてある。文言を弱める前に試し直すこと。
+ *
+ * task_start の文の最後は、子の終わりを知る方法 (SendMessage の notify_when_idle)。知らせるのは
+ * Claude Code で、Ark は宛先の名前 (peerName) を返すだけ (task-start.ts の「親子」)。
  */
 export const BOARD_SESSION_CONTEXT = [
   "This session has a board pane, and board_open opens HTML you wrote in it.",
@@ -31,7 +34,7 @@ export const BOARD_SESSION_CONTEXT = [
   `Write it as a single file at ${DIAGRAM_DIR}/<name>.diagram.html, and put the name to show in the list in <title> (create the parent directory just before writing, only if it does not exist). References to external files, fonts, and images, and network requests, are blocked, so put everything inside the file (images as data URIs or inline SVG). Write links to files in the repository as worktree-relative paths (e.g. src/foo.ts#L10-L24); clicking one opens the file in Ark's file viewer.`,
   'When the user says something like "later" or "put it in the TODOs", add it to this session\'s TODOs with todo_add (after checking the existing ones with todo_list). TODOs are for the human to read later; the human completes and deletes them.',
   "Every time you finish a piece of work for the user (you edited files, ran commands, or investigated something) and at least one concrete next step exists, call next_actions just before you write your final reply, with one to three next steps (if it is a deferred tool, load it with ToolSearch first). Ark shows them as buttons above the chat input, and tapping one sends its prompt as the user's next message; this is how the user continues without typing, so do not leave it out because it slipped your mind. Call it first and write your reply after it, and do not mention the buttons or repeat the steps in the reply. Skip it only when there is truly no next step, or when you are asking the user a question.",
-  "To start a child task that proceeds in another worktree, use task_start instead of creating a git worktree yourself (it starts as an Ark session and sends prompt as the first message. The child appears as its own row in Ark's list). Pass repo to start it in another repository. task_list returns the current state and the last reply of each child you started, so call it to learn what a child said; you do not need to ask the child to report back.",
+  "To start a child task that proceeds in another worktree, use task_start instead of creating a git worktree yourself (it starts as an Ark session and sends prompt as the first message. The child appears as its own row in Ark's list). Pass repo to start it in another repository. task_list returns the current state and the last reply of each child you started, so call it to learn what a child said; you do not need to ask the child to report back. To learn when a child finishes, send SendMessage({to: peerName, notify_when_idle: true}) with the peerName that task_start and task_list return (if SendMessage is a deferred tool, load it with ToolSearch first); Claude Code tells you once when the child's turn ends, including a pause partway through the work (e.g. waiting for CI in the background), so read the last reply in the notice (or lastReply from task_list) and, if the child is not done yet, send it again to keep waiting. Ark itself never reports a child's progress to you.",
 ].join("\n");
 
 function posixShellQuote(value: string): string {

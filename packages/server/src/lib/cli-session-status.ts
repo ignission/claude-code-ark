@@ -43,6 +43,20 @@
  * 状態ファイルはセッションの `CLAUDE_CONFIG_DIR` 配下に書かれるため、
  * 既定以外の設定ディレクトリで動くセッションでは `<configDir>/sessions/` を見る必要がある。
  * configDir が渡されなければ `~/.claude/sessions/` を見る。
+ *
+ * ## セッションの名前 (peerNameFor)
+ *
+ * 同じファイルの `name` は、Claude Code のセッション間メッセージ (SendMessage) の宛先になる。
+ * task_start / task_list が子の名前として親へ返す (board-mcp-server.ts)。名前は人が変えられる
+ * (`nameSource`) ので、どこにも保存せず、聞かれるたびにこのファイルから読む (TTL の 2 秒だけ古くなりうる)。
+ *
+ * - tmux セッション名が一致する記録を探し、無ければ `tmux` を持たない記録を cwd で探す。
+ *   別の tmux の記録は、同じ worktree で動いていても別のセッションなので採らない (違う宛先を返さない)
+ * - 候補が複数あれば `updatedAt` が新しいものを採る
+ * - 生死の確認は状態と同じ。/proc の無い環境では確かめられないので unsupported を返す
+ *
+ * ファイルには鍵なども入っているが、取り出すのは照合と名前に要る値だけにする。
+ * 同じディレクトリの `<pid>.<hash>.key` は読まない (`.json` だけを読む)。
  */
 
 import fs from "node:fs";
@@ -70,6 +84,33 @@ export interface CliSessionRecord {
   /** 同じ tmux 名の記録が複数あったときに新しい方を選ぶための時刻 */
   updatedAt: number;
 }
+
+/**
+ * 生存確認済みの 1 セッション分の、名前を引くための記録。`tmux` や状態の欠けた
+ * ファイルも cwd での照合に使うので、CliSessionRecord とは別に持つ
+ */
+interface CliPeerRecord {
+  /** `tmux` の ':' より前。無ければ null */
+  tmuxSessionName: string | null;
+  cwd: string;
+  /** SendMessage の宛先。空か文字列でなければ null */
+  name: string | null;
+  /** ファイルの `updatedAt` (無ければ 0) */
+  updatedAt: number;
+}
+
+/** セッションの名前が取れなかった理由 */
+export type PeerNameMissingReason =
+  /** 状態ファイルの生死を確かめられない環境 (/proc が無い) */
+  | "unsupported"
+  /** 照合できる状態ファイルが無い (起動の直後でまだ書かれていない、古い CLI など) */
+  | "not_found"
+  /** 状態ファイルはあるが、名前が入っていない */
+  | "no_name";
+
+export type PeerNameResult =
+  | { name: string; missing: null }
+  | { name: null; missing: PeerNameMissingReason };
 
 /** fs / /proc / 時刻の差し替え口。テストはここだけ差し替える */
 export interface CliSessionIo {
@@ -148,6 +189,7 @@ function samePath(a: string, b: string): boolean {
 interface DirSnapshot {
   readAt: number;
   records: Map<string, CliSessionRecord>;
+  peers: CliPeerRecord[];
 }
 
 export interface CliSessionStatusReaderOptions {
@@ -211,22 +253,61 @@ export class CliSessionStatusReader {
     }
   }
 
+  /**
+   * セッションの名前 (SendMessage の宛先) を返す。決まりは冒頭の「セッションの名前」。
+   * throw しない
+   */
+  peerNameFor(lookup: CliSessionLookup): PeerNameResult {
+    if (this.io.platform !== "linux")
+      return { name: null, missing: "unsupported" };
+    let peers: CliPeerRecord[];
+    try {
+      peers = this.readSnapshot(this.sessionsDir(lookup.configDir)).peers;
+    } catch {
+      return { name: null, missing: "not_found" };
+    }
+    const byTmux = peers.filter(
+      peer => peer.tmuxSessionName === lookup.tmuxSessionName
+    );
+    const candidates =
+      byTmux.length > 0
+        ? byTmux
+        : peers.filter(
+            peer =>
+              peer.tmuxSessionName === null &&
+              samePath(peer.cwd, lookup.worktreePath)
+          );
+    let chosen: CliPeerRecord | null = null;
+    for (const peer of candidates) {
+      if (!chosen || peer.updatedAt > chosen.updatedAt) chosen = peer;
+    }
+    if (!chosen) return { name: null, missing: "not_found" };
+    return chosen.name
+      ? { name: chosen.name, missing: null }
+      : { name: null, missing: "no_name" };
+  }
+
   private sessionsDir(configDir?: string | null): string {
     const base = configDir ?? path.join(this.io.homeDir(), ".claude");
     return path.join(base, "sessions");
   }
 
   private read(dir: string): Map<string, CliSessionRecord> {
-    const now = this.io.now();
-    const cached = this.snapshots.get(dir);
-    if (cached && now - cached.readAt < this.ttlMs) return cached.records;
-    const records = this.scan(dir);
-    this.snapshots.set(dir, { readAt: now, records });
-    return records;
+    return this.readSnapshot(dir).records;
   }
 
-  private scan(dir: string): Map<string, CliSessionRecord> {
+  private readSnapshot(dir: string): DirSnapshot {
+    const now = this.io.now();
+    const cached = this.snapshots.get(dir);
+    if (cached && now - cached.readAt < this.ttlMs) return cached;
+    const snapshot = { readAt: now, ...this.scan(dir) };
+    this.snapshots.set(dir, snapshot);
+    return snapshot;
+  }
+
+  private scan(dir: string): Omit<DirSnapshot, "readAt"> {
     const records = new Map<string, CliSessionRecord>();
+    const peers: CliPeerRecord[] = [];
     let entries: string[];
     try {
       entries = this.io.readDir(dir);
@@ -234,14 +315,18 @@ export class CliSessionStatusReader {
       // ディレクトリが無いのは古い CLI / 未使用の設定ディレクトリでは普通のこと。
       // 警告は出さず、空として扱う
       this.forgetWarningsUnder(dir);
-      return records;
+      return { records, peers };
     }
     const seen = new Set<string>();
     for (const entry of entries) {
+      // `<pid>.<hash>.key` などは読まない
       if (!entry.endsWith(".json")) continue;
       const file = path.join(dir, entry);
       seen.add(file);
-      const record = this.readRecord(file);
+      const parsed = this.readRecord(file);
+      if (!parsed) continue;
+      peers.push(parsed.peer);
+      const record = parsed.status;
       if (!record) continue;
       const previous = records.get(record.tmuxSessionName);
       // 同じ tmux セッション名の記録が複数生きていたら新しい方を採る
@@ -252,11 +337,16 @@ export class CliSessionStatusReader {
       if (file.startsWith(`${dir}/`) && !seen.has(file))
         this.warned.delete(file);
     }
-    return records;
+    return { records, peers };
   }
 
-  /** 1 ファイルを読んで、生きていると確認できた記録だけを返す */
-  private readRecord(file: string): CliSessionRecord | null {
+  /**
+   * 1 ファイルを読んで、生きていると確認できた記録だけを返す。status は状態の判定に
+   * 要る値 (tmux と状態) が揃ったときだけ
+   */
+  private readRecord(
+    file: string
+  ): { peer: CliPeerRecord; status: CliSessionRecord | null } | null {
     let text: string;
     try {
       text = this.io.readFile(file);
@@ -287,21 +377,34 @@ export class CliSessionStatusReader {
     if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0)
       return null;
     if (typeof cwd !== "string" || cwd === "") return null;
-    if (typeof tmux !== "string" || tmux === "") return null;
-    if (typeof status !== "string" || !CLI_SESSION_STATES.has(status))
-      return null;
     if (typeof procStart !== "string" && typeof procStart !== "number")
       return null;
     if (!this.isAlive(pid, String(procStart))) return null;
-    const tmuxSessionName = tmux.split(":")[0];
-    if (!tmuxSessionName) return null;
-    return {
-      pid,
+    const tmuxSessionName =
+      typeof tmux === "string" ? tmux.split(":")[0] || null : null;
+    const name = json.name;
+    const peer: CliPeerRecord = {
       tmuxSessionName,
       cwd,
-      state: status as CliSessionState,
-      sessionId: readSessionId(json.sessionId),
-      updatedAt: numberOr(json.statusUpdatedAt, numberOr(json.updatedAt, 0)),
+      name: typeof name === "string" && name.trim() !== "" ? name : null,
+      updatedAt: numberOr(json.updatedAt, 0),
+    };
+    if (
+      !tmuxSessionName ||
+      typeof status !== "string" ||
+      !CLI_SESSION_STATES.has(status)
+    )
+      return { peer, status: null };
+    return {
+      peer,
+      status: {
+        pid,
+        tmuxSessionName,
+        cwd,
+        state: status as CliSessionState,
+        sessionId: readSessionId(json.sessionId),
+        updatedAt: numberOr(json.statusUpdatedAt, numberOr(json.updatedAt, 0)),
+      },
     };
   }
 

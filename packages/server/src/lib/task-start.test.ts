@@ -22,6 +22,7 @@ import {
   TASK_START_REPLY_BUDGET_MS,
   type TaskStartDeps,
   validateTaskInput,
+  waitForPeerName,
   waitForPromptReady,
 } from "./task-start.js";
 import type { TranscriptConversationState } from "./transcript-conversation.js";
@@ -733,5 +734,60 @@ describe("replyWithin", () => {
     expect(await started.delivery).toEqual({ sent: true });
     expect(deps.sendMessage).toHaveBeenCalledTimes(1);
     expect(deps.firstPrompt.get("s1")).toEqual({ state: "sent" });
+  });
+});
+
+describe("waitForPeerName", () => {
+  /** sleep で時計が進む偽の時計 */
+  function clock(start = 0) {
+    let t = start;
+    return {
+      now: () => t,
+      sleep: vi.fn(async (ms: number) => {
+        t += ms;
+      }),
+    };
+  }
+  const found = { name: "app-fix-e5", missing: null } as const;
+  const notFound = { name: null, missing: "not_found" } as const;
+
+  it("名前がすぐ取れれば待たずに返す", async () => {
+    const c = clock();
+    expect(await waitForPeerName(c, () => found, 5_000)).toEqual(found);
+    expect(c.sleep).not.toHaveBeenCalled();
+  });
+
+  it("状態ファイルが書かれるまで読み直す", async () => {
+    const c = clock();
+    const results = [notFound, notFound, found];
+    const read = vi.fn(() => results.shift() ?? found);
+    expect(await waitForPeerName(c, read, 5_000, 500)).toEqual(found);
+    expect(read).toHaveBeenCalledTimes(3);
+  });
+
+  it("期限を超えて待たない (最後に読んだ理由を返す)", async () => {
+    const c = clock(1_000);
+    expect(await waitForPeerName(c, () => notFound, 2_200, 500)).toEqual(
+      notFound
+    );
+    expect(c.now()).toBe(2_200);
+    for (const [ms] of c.sleep.mock.calls) expect(ms).toBeLessThanOrEqual(500);
+  });
+
+  it("期限を過ぎていれば 1 回だけ読んで返す (task_start の返すまでの上限を使い切ったとき)", async () => {
+    const c = clock(10_000);
+    const read = vi.fn(() => notFound);
+    expect(await waitForPeerName(c, read, 9_000)).toEqual(notFound);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(c.sleep).not.toHaveBeenCalled();
+  });
+
+  it("unsupported は待っても変わらないので、すぐ返す", async () => {
+    const c = clock();
+    const unsupported = { name: null, missing: "unsupported" } as const;
+    expect(await waitForPeerName(c, () => unsupported, 5_000)).toEqual(
+      unsupported
+    );
+    expect(c.sleep).not.toHaveBeenCalled();
   });
 });

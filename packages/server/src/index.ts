@@ -159,10 +159,12 @@ import { resolveTaskRepo } from "./lib/task-repo.js";
 import {
   describeDelivery,
   describeFirstPrompt,
+  PEER_NAME_WAIT_MS,
   replyWithin,
   startTask,
   TASK_START_REPLY_BUDGET_MS,
   type TaskStartDeps,
+  waitForPeerName,
 } from "./lib/task-start.js";
 import { tmuxManager } from "./lib/tmux-manager.js";
 import { describeTmuxReadFailure } from "./lib/tmux-read-result.js";
@@ -882,10 +884,21 @@ export async function startServer(
         started.delivery,
         TASK_START_REPLY_BUDGET_MS - (Date.now() - calledAt)
       );
+      // 子の名前は状態ファイルに書かれるまで少しだけ待つ。返すまでの上限は超えない
+      const peer = await waitForPeerName(
+        taskStartDeps,
+        () => sessionOrchestrator.readPeerName(started.sessionId),
+        Math.min(
+          Date.now() + PEER_NAME_WAIT_MS,
+          calledAt + TASK_START_REPLY_BUDGET_MS
+        )
+      );
       return {
         worktreePath: started.worktreePath,
         branch: started.branch,
         ...reply,
+        peerName: peer.name,
+        peerNameMissing: peer.missing,
       };
     },
     async listTasks(worktreePath) {
@@ -902,6 +915,8 @@ export async function startServer(
           const firstPrompt = db.getFirstPrompt(session.id);
           // 読めなくても task_list 全体は失敗させない (readLastReply は throw しない)
           const lastReply = sessionOrchestrator.readLastReply(session.id);
+          // 名前は人が変えられるので、保存せずに毎回読む
+          const peer = sessionOrchestrator.readPeerName(session.id);
           return {
             name: path.basename(session.worktreePath),
             repoPath: session.repoPath ?? null,
@@ -930,6 +945,8 @@ export async function startServer(
               : null,
             lastReply: lastReply.reply,
             lastReplyMissing: lastReply.reply ? null : lastReply.reason,
+            peerName: peer.name,
+            peerNameMissing: peer.missing,
           };
         })
       );
