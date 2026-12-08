@@ -95,6 +95,33 @@ describe("createBoardMcpServer", () => {
     expect(metadata?.description).toContain(DIAGRAM_DIR);
     expect(metadata?.inputSchema?.path?.description).toContain(DIAGRAM_DIR);
   });
+
+  it("task_start と task_list の説明で、peerName を宛先にした notify_when_idle の使い方を教える", () => {
+    const registerTool = vi.spyOn(McpServer.prototype, "registerTool");
+    createBoardMcpServer(
+      {
+        openDiagram: vi.fn(async () => ({ ok: true })),
+        addTodo: vi.fn(),
+        listTodos: vi.fn(async () => []),
+        startTask: vi.fn(),
+        listTasks: vi.fn(async () => []),
+      },
+      "/wt"
+    );
+    for (const tool of ["task_start", "task_list"]) {
+      const call = registerTool.mock.calls.find(c => c[0] === tool);
+      const description =
+        (call?.[1] as { description?: string } | undefined)?.description ?? "";
+      expect(description).toContain(
+        "SendMessage({to: peerName, notify_when_idle: true})"
+      );
+      // 知らせは 1 回だけなので、続けて待つなら送り直す
+      expect(description).toContain("send it again");
+      // Ark は子の進み具合を親へ送らない
+      expect(description).toContain("Ark itself never reports");
+      expect(description).toContain("peerNameMissing");
+    }
+  });
 });
 
 describe("next_actions", () => {
@@ -239,6 +266,8 @@ describe("handleTaskStart", () => {
       firstPrompt: "sent" as const,
       promptSent: true,
       message: "最初の文を送りました",
+      peerName: "app-fix-e5",
+      peerNameMissing: null,
     };
     const startTask = vi.fn(async () => result);
     expect(
@@ -291,6 +320,8 @@ describe("task_list", () => {
       ],
     },
     lastReplyMissing: null,
+    peerName: "app-fix-e5",
+    peerNameMissing: null,
   };
 
   it("呼び出し元の worktree の子を返す", async () => {

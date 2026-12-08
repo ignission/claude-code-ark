@@ -7,6 +7,9 @@
  * 子タスクを別の worktree に起こす task_start と、起こした子の今の状態を読む task_list も
  * 同じサーバーで公開する（実装は task-start.ts。子の状態と最後の返事は、親が呼んだときだけ返す。
  * 親へ届ける経路は持たない。最後の返事の定義と理由は transcript-last-reply.ts）。
+ * 2 つとも子のセッションの名前 (peerName) を返す。子の終わりを知りたい親は、それを宛先に
+ * Claude Code の SendMessage で notify_when_idle を頼む。知らせるのは Claude Code で、Ark ではない
+ * (task-start.ts の「親子」)。
  * 次の一手の next_actions も同じサーバーで公開する。サーバーは入力を検証して受け取るだけで、
  * 何も保持も配信もしない。画面は JSONL に残った tool_use の入力から選択肢を出す
  * (web の next-actions.ts)。会話の情報源を JSONL だけにしておけば、リロード、Ark の再起動、
@@ -31,6 +34,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import express from "express";
 import { z } from "zod";
+import type { PeerNameMissingReason } from "./cli-session-status.js";
 import { getErrorMessage } from "./errors.js";
 import type {
   FirstPromptNotSentReason,
@@ -108,6 +112,10 @@ export interface TaskListItem {
   lastReply: LastReply | null;
   /** lastReply が null の理由 (取れたときは null) */
   lastReplyMissing: LastReplyMissingReason | null;
+  /** 子のセッションの名前 (SendMessage の宛先)。呼ばれるたびに読み直す。取れなければ null */
+  peerName: string | null;
+  /** peerName が null の理由 (取れたときは null) */
+  peerNameMissing: PeerNameMissingReason | null;
 }
 
 /** Bridge の状態を、一覧のセクションと同じ 3 区分に寄せる (web の status-tone.ts と同じ分け方) */
@@ -141,6 +149,10 @@ export interface TaskStartToolResult {
   /** firstPrompt が sent のときだけ true。送れなかった理由は message にある */
   promptSent: boolean;
   message: string;
+  /** 子のセッションの名前 (SendMessage の宛先)。返すまでに取れなければ null */
+  peerName: string | null;
+  /** peerName が null の理由 (取れたときは null) */
+  peerNameMissing: PeerNameMissingReason | null;
 }
 
 export interface BoardMcpDeps {
@@ -373,7 +385,9 @@ export function createBoardMcpServer(
         "If the session is slow to start, this tool returns before the message is sent with firstPrompt: pending, and Ark keeps waiting and sends it once (do not send it yourself and do not call task_start again; check firstPrompt in task_list). " +
         "By default the worktree is created in the caller's repository; pass repo to start the task in another repository. " +
         "This tool does not wait for the child. To learn what the child said, call task_list: it returns each child's last reply, so you do not need to ask the child in prompt to report back or send you a message when done. " +
-        "Returns the new worktree's path and branch name, and the state of the first message (firstPrompt: sent, pending, or not_sent with the reason in message; promptSent is true only when sent).",
+        "To learn when the child finishes, send it SendMessage({to: peerName, notify_when_idle: true}) (if SendMessage is a deferred tool, load it with ToolSearch first): Claude Code then tells you once, with the child's last reply, when the child's turn ends. It notifies only once, so send it again if you want to keep waiting. Ark itself never reports a child's progress to you. " +
+        "Returns the new worktree's path and branch name, the state of the first message (firstPrompt: sent, pending, or not_sent with the reason in message; promptSent is true only when sent), " +
+        "and peerName, the child session's name to use as the SendMessage recipient. peerName is null when it was not available yet, with peerNameMissing: not_found (the child's session has not written it yet; get it from task_list later), no_name, or unsupported (this machine cannot confirm it).",
       inputSchema: {
         name: z
           .string()
@@ -429,7 +443,9 @@ export function createBoardMcpServer(
         "followedBy tells where that text stands: nothing (the last thing the child said, e.g. its final answer for the turn), tool_use (the child kept working after saying it, so it may be a progress note), or user_message (the child received a new message after it, so it is the reply to an earlier one). " +
         "pendingQuestion lists the questions and option labels of an AskUserQuestion the child is waiting on, if any. " +
         "lastReply is null when unavailable, with lastReplyMissing: no_transcript (no message received yet), no_reply (no reply yet, including right after /clear), not_in_tail, or unreadable. " +
-        "Ark never reports a child's progress to you on its own; call this when you or the user want to know how a task is going or what a child answered.",
+        "peerName is the child session's name, read fresh on each call because the user can rename a session; it is null with peerNameMissing: not_found, no_name, or unsupported. " +
+        "To learn when the child finishes, send it SendMessage({to: peerName, notify_when_idle: true}) (if SendMessage is a deferred tool, load it with ToolSearch first): Claude Code then tells you once, with the child's last reply, when the child's turn ends. It notifies only once, so send it again if you want to keep waiting. Ark itself never reports a child's progress to you. " +
+        "Call this when you or the user want to know how a task is going or what a child answered.",
       inputSchema: {},
     },
     async () => {

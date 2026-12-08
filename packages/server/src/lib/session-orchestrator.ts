@@ -26,6 +26,7 @@ import { analyzeBridgeStatus } from "./bridge-collector.js";
 import {
   type CliSessionState,
   cliSessionStatusReader,
+  type PeerNameResult,
 } from "./cli-session-status.js";
 import { db } from "./database.js";
 import { getErrorMessage } from "./errors.js";
@@ -1209,6 +1210,20 @@ export class SessionOrchestrator extends EventEmitter {
       configDir,
       cliSessionId
     );
+  }
+
+  /**
+   * セッションの名前 (Claude Code の SendMessage の宛先)。task_start / task_list が返す。
+   * 照合の決まりは cli-session-status.ts の「セッションの名前」。configDir は JSONL と同じ出所
+   */
+  readPeerName(sessionId: string): PeerNameResult {
+    const session = tmuxManager.getSession(sessionId);
+    if (!session) return { name: null, missing: "not_found" };
+    return cliSessionStatusReader.peerNameFor({
+      tmuxSessionName: session.tmuxSessionName,
+      worktreePath: session.worktreePath,
+      configDir: this.getSessionConfigDir(sessionId),
+    });
   }
 
   /**

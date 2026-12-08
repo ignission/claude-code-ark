@@ -28,6 +28,14 @@ describe("BOARD_SESSION_CONTEXT の分岐TODO", () => {
     expect(BOARD_SESSION_CONTEXT).toContain("task_start");
   });
 
+  it("子の終わりは peerName を宛先にした notify_when_idle で知ると伝え、Ark は知らせないと伝える", () => {
+    expect(BOARD_SESSION_CONTEXT).toContain(
+      "SendMessage({to: peerName, notify_when_idle: true})"
+    );
+    expect(BOARD_SESSION_CONTEXT).toContain("send it again");
+    expect(BOARD_SESSION_CONTEXT).toContain("Ark itself never reports");
+  });
+
   it("保留した話題は todo_add で足すよう伝える", () => {
     expect(BOARD_SESSION_CONTEXT).toContain("todo_add");
     expect(BOARD_SESSION_CONTEXT).toContain("todo_list");
