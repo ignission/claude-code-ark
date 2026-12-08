@@ -117,6 +117,8 @@ describe("createBoardMcpServer", () => {
       );
       // 知らせは 1 回だけなので、続けて待つなら送り直す
       expect(description).toContain("send it again");
+      // 途中の停止でも届くので、最後の返事を読んでまだ途中なら送り直す
+      expect(description).toContain("if the child is not done yet");
       // Ark は子の進み具合を親へ送らない
       expect(description).toContain("Ark itself never reports");
       expect(description).toContain("peerNameMissing");

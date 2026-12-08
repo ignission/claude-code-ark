@@ -33,6 +33,8 @@ describe("BOARD_SESSION_CONTEXT の分岐TODO", () => {
       "SendMessage({to: peerName, notify_when_idle: true})"
     );
     expect(BOARD_SESSION_CONTEXT).toContain("send it again");
+    // 途中の停止でも届くので、最後の返事を読んでまだ途中なら送り直す
+    expect(BOARD_SESSION_CONTEXT).toContain("if the child is not done yet");
     expect(BOARD_SESSION_CONTEXT).toContain("Ark itself never reports");
   });
 
