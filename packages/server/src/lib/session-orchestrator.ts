@@ -18,6 +18,7 @@ import type {
   SpecialKey,
 } from "@ark/shared";
 import { stripAnsi } from "./ansi.js";
+import { auqHookBridge } from "./auq-hook-bridge.js";
 import type {
   BoardMcpServer,
   BoardSessionRegistry,
@@ -1243,6 +1244,7 @@ export class SessionOrchestrator extends EventEmitter {
     const allSessions = tmuxManager.getAllSessions();
     // 停止・再起動で消えたセッションの hook の記録を捨てる
     sessionHookStatusStore.retainOnly(allSessions.map(session => session.id));
+    auqHookBridge.retainOnly(allSessions.map(session => session.id));
     const previews: Array<{
       sessionId: string;
       activityText: string;
@@ -1275,6 +1277,8 @@ export class SessionOrchestrator extends EventEmitter {
         worktreePath: session.worktreePath,
         configDir: this.getSessionConfigDir(session.id),
       });
+      // Esc で閉じた AskUserQuestion には hook が来ない。状態ファイルで終える (auq-hook-bridge.ts)
+      auqHookBridge.reconcileWithCli(session.id, cliRecord);
       // 画面が IDLE でも、現行 transcript に会話が 1 件も無ければ待機に倒す。
       // /clear 直後の画面は空にならない (起動バナー・お知らせ・打った `/clear` が
       // 残る) ので、画面だけでは応答直後と区別できない

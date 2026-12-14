@@ -6,28 +6,24 @@
  *
  * - 開くのは質問ごとに1回 (`toolUseId` で見分ける)。サーバーは再購読・再接続のたびに
  *   回答待ちの質問を送り直すので、利用者が閉じた窓を同じ質問で開き直さない
- * - 表示中でない画面では開かない。そのときは開いた印も付けず、表示し直して
- *   (再購読で) 同じ質問が届いたときに開く
+ * - 表示中でない画面では開かない。表示されたときにまだ回答待ちなら、そこで開く
  * - 回答が済んでも窓は閉じない (端末での続きの操作を遮らない)
  */
 
-import { useCallback, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ActiveAuq } from "@/lib/ask-user-question-state";
 
 export function useOpenTerminalOnAuq(
   isActive: boolean,
   openTerminal: () => void
 ): (auq: ActiveAuq | null) => void {
+  const [auq, setAuq] = useState<ActiveAuq | null>(null);
   const openedRef = useRef<string | null>(null);
-  const isActiveRef = useRef(isActive);
-  isActiveRef.current = isActive;
-  return useCallback(
-    (auq: ActiveAuq | null) => {
-      if (!auq || !isActiveRef.current) return;
-      if (openedRef.current === auq.toolUseId) return;
-      openedRef.current = auq.toolUseId;
-      openTerminal();
-    },
-    [openTerminal]
-  );
+  useEffect(() => {
+    if (!auq || !isActive) return;
+    if (openedRef.current === auq.toolUseId) return;
+    openedRef.current = auq.toolUseId;
+    openTerminal();
+  }, [auq, isActive, openTerminal]);
+  return setAuq;
 }

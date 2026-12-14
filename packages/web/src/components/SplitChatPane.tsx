@@ -86,11 +86,7 @@ import { fileToBase64, validateFile } from "@/hooks/useFileUpload";
 import { useRepoMentions } from "@/hooks/useRepoMentions";
 import { useSessionJsonl } from "@/hooks/useSessionJsonl";
 import { useSlashCommands } from "@/hooks/useSlashCommands";
-import {
-  type ActiveAuq,
-  hasResolvedAuqSince,
-  parseAuqInput,
-} from "@/lib/ask-user-question-state";
+import { type ActiveAuq, parseAuqInput } from "@/lib/ask-user-question-state";
 import { subscribeChatDraft, takeChatDraft } from "@/lib/chat-draft-store";
 import {
   buildChatQuickActionMessage,
@@ -1544,30 +1540,24 @@ export function SplitChatPane({
     [slashCommands]
   );
 
-  // 回答待ちの AskUserQuestion。
-  // 回答待ちの始まり = PreToolUse hook 由来の session:auq イベント (対話版 claude は
-  // AUQ の tool_use を回答確定まで JSONL に書かないため hook が唯一の情報源)。
-  // 終わり = JSONL に解決イベント (tool_use + tool_result) が出現。
-  // 回答は端末で行う。このペインは回答待ちを親へ知らせるだけで、カードは出さない
-  const [hookAuq, setHookAuq] = useState<{
-    at: number;
-    auq: ActiveAuq;
-  } | null>(null);
+  // 回答待ちの AskUserQuestion。始まりも終わりもサーバーが決めて session:auq で送るので、
+  // 受けた値をそのまま映す (auq-hook-bridge.ts)。回答は端末で行い、このペインは
+  // 回答待ちを親へ知らせるだけで、カードは出さない
+  const [activeAuq, setActiveAuq] = useState<ActiveAuq | null>(null);
 
   useEffect(() => {
     if (!socket) return;
     const handler = (data: {
       sessionId: string;
-      at: number;
-      questions: unknown;
+      auq: { id: string; questions: unknown } | null;
     }) => {
       if (data.sessionId !== session.id) return;
-      const questions = parseAuqInput({ questions: data.questions });
-      if (!questions) return;
-      setHookAuq({
-        at: data.at,
-        auq: { toolUseId: `hook:${data.at}`, questions },
-      });
+      const questions = data.auq
+        ? parseAuqInput({ questions: data.auq.questions })
+        : null;
+      setActiveAuq(
+        data.auq && questions ? { toolUseId: data.auq.id, questions } : null
+      );
     };
     socket.on("session:auq", handler);
     return () => {
@@ -1577,16 +1567,8 @@ export function SplitChatPane({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies(session.id): セッション切替を検知して回答待ちを破棄するための意図的な依存
   useEffect(() => {
-    setHookAuq(null);
+    setActiveAuq(null);
   }, [session.id]);
-
-  // 解決済みかは描画の中で決める。サーバーは回答済みの質問も (再購読のたびに) 送り直すので、
-  // effect で後から消すと、消す前の1回の描画で親へ回答待ちと伝わり、端末が開いてしまう
-  const activeAuq = useMemo(
-    () =>
-      hookAuq && !hasResolvedAuqSince(events, hookAuq.at) ? hookAuq.auq : null,
-    [hookAuq, events]
-  );
 
   // 回答待ちを親へ知らせる (端末を開くのと、モバイルの状態の帯と音声モードが使う)
   const hasActiveAuq = activeAuq !== null;
@@ -1794,6 +1776,13 @@ export function SplitChatPane({
 
   const submitText = (value: string, options?: { keepDraft?: boolean }) => {
     if (!value) return;
+    // 質問が端末に出ている間は送らない。送ると文字が質問の画面に入り、Enter で
+    // 選択中の選択肢 (1 番) が選ばれてしまう。入力欄の文は残し、端末を開いて答えてもらう
+    if (activeAuq) {
+      toast.info(m.chat.composer.answerQuestionInTerminal);
+      onOpenTerminal?.();
+      return;
+    }
     // Esc で入力欄へ戻すのは、書いたままの文 (`@名前`)。送るのは絶対パスへ置き換えた文
     lastSubmittedRef.current = value;
     const sent = expandRepoMentions(value, repoMentions);

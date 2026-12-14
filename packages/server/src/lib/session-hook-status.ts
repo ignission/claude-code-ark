@@ -25,7 +25,7 @@
  * `ARK_SESSION_ID` (tmux セッション名の `ark-` を除いた部分)。hook のコマンドは
  * claude の環境を継ぐので、URL の `ark_session` にそのまま載る。hook の `cwd` は
  * claude が `cd` すると変わるので主には使わない。`ARK_SESSION_ID` が無いセッション
- * (この変更より前に作った tmux) だけ、`cwd` を worktree と突き合わせる。
+ * (この変更より前に作った tmux) だけ、`cwd` を含む worktree (`findSessionIdByCwd`) で引く。
  *
  * 起動済みの claude は `--settings` の書き換えを読み直さない (2.1.337 で実測)。
  * この変更より前に起動したセッションには状態の hook が来ず、画面判定のまま動く。
@@ -254,7 +254,7 @@ export interface HookSessionLookup {
  * hook のイベントがどの Ark セッションのものかを決める。
  *
  * `ARK_SESSION_ID` (URL の `ark_session`) を優先する。無い・知らない id のときだけ
- * `cwd` を worktree と突き合わせる (この変更より前に作った tmux には環境変数が無い)。
+ * `cwd` を含む worktree で引く (この変更より前に作った tmux には環境変数が無い)。
  * どちらでも引けなければ null (Ark 管理外の claude)。
  */
 export function resolveHookSessionId(
@@ -269,6 +269,25 @@ export function resolveHookSessionId(
   )
     return query;
   return cwd ? lookup.sessionIdByWorktree(cwd) : null;
+}
+
+/**
+ * cwd が入っている worktree のセッションを返す。claude はサブディレクトリへ `cd` するので、
+ * 完全一致ではなく、cwd を含む worktree のうち最も深いものを採る
+ * (`<repo>/.claude/worktrees/<name>` のように worktree が入れ子になることがある)
+ */
+export function findSessionIdByCwd(
+  cwd: string,
+  sessions: Iterable<{ id: string; worktreePath: string }>
+): string | null {
+  let best: { id: string; depth: number } | null = null;
+  for (const session of sessions) {
+    const root = session.worktreePath.replace(/\/+$/, "");
+    if (cwd !== root && !cwd.startsWith(`${root}/`)) continue;
+    if (!best || root.length > best.depth)
+      best = { id: session.id, depth: root.length };
+  }
+  return best?.id ?? null;
 }
 
 const AWAITING_TOOLS = new Set(["AskUserQuestion"]);

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   applySessionHookEvent,
   cliStateForMerge,
+  findSessionIdByCwd,
   type HookStatusEntry,
   type HookStatusInput,
   parseSessionHookPayload,
@@ -633,5 +634,29 @@ describe("SessionHookStatusStore", () => {
     store.retainOnly(["s2"]);
     expect(store.get("s1")).toBeNull();
     expect(store.get("s2")).not.toBeNull();
+  });
+});
+
+describe("findSessionIdByCwd", () => {
+  const sessions = [
+    { id: "repo", worktreePath: "/w/app" },
+    { id: "nested", worktreePath: "/w/app/.claude/worktrees/x" },
+    { id: "sibling", worktreePath: "/w/app-old" },
+  ];
+
+  it("サブディレクトリの cwd でも、それを含む worktree を引く", () => {
+    expect(findSessionIdByCwd("/w/app", sessions)).toBe("repo");
+    expect(findSessionIdByCwd("/w/app/packages/web", sessions)).toBe("repo");
+  });
+
+  it("入れ子の worktree は最も深いものを採る", () => {
+    expect(findSessionIdByCwd("/w/app/.claude/worktrees/x/src", sessions)).toBe(
+      "nested"
+    );
+  });
+
+  it("名前の前方だけが一致する別の worktree は採らない", () => {
+    expect(findSessionIdByCwd("/w/app-old/src", sessions)).toBe("sibling");
+    expect(findSessionIdByCwd("/w/application", sessions)).toBeNull();
   });
 });

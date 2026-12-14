@@ -404,17 +404,19 @@ export interface ServerToClientEvents {
   "session:jsonl-line": (data: { sessionId: string; line: string }) => void;
 
   /**
-   * AskUserQuestion が表示された通知 (PreToolUse hook 由来)。
-   * 対話版 claude は AUQ の tool_use を「回答確定時」まで transcript に
-   * 書かないため、回答待ちのリアルタイム検出は hook で行う。
-   * 回答確定は JSONL の tool_result 出現で判定する。クライアントは受けたら端末を開く。
+   * AskUserQuestion の回答待ち (auq-hook-bridge.ts)。正本はサーバーで、始まりと終わりの
+   * どちらでも送る。会話ビューの購読を始めたときにも、いまの値 (無ければ null) を送る。
+   * クライアントは受けた値をそのまま映し、新しい質問なら端末を開く。
    */
   "session:auq": (data: {
     sessionId: string;
-    /** サーバーが hook を受信した epoch ms (JSONL 解決イベントとの前後比較用) */
-    at: number;
-    /** tool_input.questions の生データ (クライアント側で構造検証する) */
-    questions: unknown;
+    /** 回答待ちが無ければ null */
+    auq: {
+      /** 質問の id (tool_use_id)。同じ質問で端末を開き直さないために使う */
+      id: string;
+      /** tool_input.questions の生データ (クライアント側で構造検証する) */
+      questions: unknown;
+    } | null;
   }) => void;
   "session:restored": (session: ManagedSession) => void;
   "session:restore_failed": (data: {

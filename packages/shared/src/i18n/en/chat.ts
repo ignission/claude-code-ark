@@ -20,6 +20,8 @@ export const chat: Messages["chat"] = {
     clipboardNoImage: "No image on the clipboard",
     clipboardReadFailed: "Couldn't read the clipboard",
     scrollToLatest: "Jump to latest",
+    answerQuestionInTerminal:
+      "Claude is asking a question. Answer it in the terminal (your message was kept, not sent)",
   },
   messages: {
     claudeWorking: "Claude is working",
