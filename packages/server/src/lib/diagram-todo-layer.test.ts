@@ -48,12 +48,15 @@ function sendState(items: unknown[]) {
 const done = { action: "done", label: "完了", tone: "done" };
 const here = { action: "here", label: "話す", tone: "plain" };
 
+/** 要素に付いたボタン (行頭のチェック、末尾の操作の順) */
 function barButtons(el: Element): HTMLButtonElement[] {
-  const host = el.querySelector("[data-ark-todo-bar]");
-  return host?.shadowRoot
-    ? [...host.shadowRoot.querySelectorAll("button")]
-    : [];
+  return [...el.querySelectorAll("[data-ark-todo-bar]")].flatMap(host =>
+    host.shadowRoot ? [...host.shadowRoot.querySelectorAll("button")] : []
+  );
 }
+
+const labels = (el: Element) =>
+  barButtons(el).map(b => b.getAttribute("aria-label"));
 
 function tray(): ShadowRoot | null {
   return document.querySelector("ark-todo-tray")?.shadowRoot ?? null;
@@ -76,9 +79,10 @@ describe("ボードのTODO", () => {
       { id: "a", text: "地図の枝", done: false, buttons: [here, done] },
     ]);
     const li = document.querySelector("li") as Element;
-    const buttons = barButtons(li);
-    expect(buttons.map(b => b.textContent)).toEqual(["話す", "完了"]);
-    buttons[1]?.click();
+    // 完了は行頭のチェック、ほかの操作は文の後ろ
+    expect(li.firstElementChild?.hasAttribute("data-ark-todo-bar")).toBe(true);
+    expect(labels(li)).toEqual(["完了", "話す"]);
+    barButtons(li)[0]?.click();
     expect(sent).toEqual([
       { type: "ark:diagram-todo-action", id: "a", action: "done" },
     ]);
@@ -96,17 +100,34 @@ describe("ボードのTODO", () => {
       },
     ]);
     const li = document.querySelector("li") as Element;
-    expect(li.querySelectorAll("[data-ark-todo-bar]")).toHaveLength(1);
-    expect(barButtons(li).map(b => b.textContent)).toEqual(["戻す"]);
+    expect(li.querySelectorAll("[data-ark-todo-bar]")).toHaveLength(2);
+    expect(labels(li)).toEqual(["戻す"]);
     expect(li.hasAttribute("data-ark-todo-done")).toBe(true);
     sendState([{ id: "a", text: "x", done: false, buttons: [done] }]);
     expect(li.hasAttribute("data-ark-todo-done")).toBe(false);
   });
 
-  it("知らない id の要素には何も付けない", () => {
+  it("状態に無い id の要素 (消したTODO) は、ボタンを付けずに隠す", () => {
     document.body.innerHTML = '<li data-ark-todo="zzz">古い枝</li>';
-    sendState([]);
-    expect(document.querySelector("[data-ark-todo-bar]")).toBeNull();
+    sendState([{ id: "a", text: "x", done: false, buttons: [done] }]);
+    const li = document.querySelector("li") as Element;
+    expect(barButtons(li)).toHaveLength(0);
+    expect(li.hasAttribute("data-ark-todo-gone")).toBe(true);
+    // 同じ id のTODOが状態に戻れば、また見せる
+    sendState([{ id: "zzz", text: "x", done: false, buttons: [done] }]);
+    expect(li.hasAttribute("data-ark-todo-gone")).toBe(false);
+  });
+
+  it("消すは末尾の × で、押すと remove を送る", () => {
+    document.body.innerHTML = '<li data-ark-todo="a">x</li>';
+    const remove = { action: "remove", label: "消す", tone: "plain" };
+    sendState([{ id: "a", text: "x", done: false, buttons: [done, remove] }]);
+    const button = barButtons(document.querySelector("li") as Element)[1];
+    expect(button?.textContent).toBe("×");
+    button?.click();
+    expect(sent).toEqual([
+      { type: "ark:diagram-todo-action", id: "a", action: "remove" },
+    ]);
   });
 
   it("図に無い未完了のTODOは左下の一覧に出し、開くとボタンを並べる", () => {
@@ -141,6 +162,7 @@ describe("ボードのTODO", () => {
     sendState([{ id: "a", text: "y", done: false, buttons: [done] }]);
     const items = document.querySelectorAll("li");
     expect(barButtons(items[0] as Element)).toHaveLength(0);
+    expect(items[0]?.hasAttribute("data-ark-todo-gone")).toBe(true);
     expect(barButtons(items[1] as Element)).toHaveLength(1);
   });
 

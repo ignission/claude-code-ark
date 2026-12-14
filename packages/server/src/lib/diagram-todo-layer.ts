@@ -10,9 +10,14 @@ export const DIAGRAM_TODO_LAYER_MARKER = "ark-diagram-todo-layer";
  * 親 (DiagramPane.tsx) が DB の中身から、TODOごとの状態と押せるボタンを port で送り、
  * この層がそれを要素へ付ける。完了を押せば、Claude が図を描き直すのを待たずに印が変わる。
  *
- * - ボタンは要素の中の末尾に足す shadow DOM に描く (図の CSS と混ざらない)。
+ * - ボタンは要素の中に足す shadow DOM に描く (図の CSS と混ざらない)。
  *   図を画像にする層は文書を写すので、shadow DOM の中身は写らない
+ * - 図の文字を主役にし、ボタンは控えめにする。完了と戻すは行頭の丸いチェック、
+ *   消すは末尾の「×」、ほかの操作 (始める・開く) は末尾の小さな文字のボタンにする
+ *   (枠付きのボタンを並べると、狭い列で折り返して図の文字より目立った)
  * - 完了した要素には `data-ark-todo-done` を付け、打ち消し線で薄くする
+ * - 状態に無い id の要素 (消したTODO) は隠す。消したあと Claude が図を描き直すまで、
+ *   ボタンの無い行が残って消えていないように見えたため
  * - 図に描かれていない未完了のTODOは、左下の一覧に出す (右下は手書きの層のボタン)。
  *   地図を描いていない図でも、TODOが見えなくならないようにする
  * - SVG の要素に付けたTODOは、打ち消しの印だけ付けて、ボタンは左下の一覧に出す
@@ -32,43 +37,72 @@ export const TODO_LAYER = `<script id="${DIAGRAM_TODO_LAYER_MARKER}">
   var trayOpen=false;
   var BAR_ATTR="data-ark-todo-bar";
   var DONE_ATTR="data-ark-todo-done";
-  var TONES={
-    plain:"background:#fff;color:#1f2328;border-color:#d0d7de;",
-    done:"background:#dafbe1;color:#1a7f37;border-color:#4ac26b;",
-    open:"background:#fff8c5;color:#9a6700;border-color:#d4a72c;"
-  };
-  var BUTTON_STYLE="display:inline-flex;align-items:center;min-height:26px;padding:0 9px;border:1px solid;border-radius:6px;font:600 12px/1 system-ui,sans-serif;cursor:pointer;white-space:nowrap;";
+  var GONE_ATTR="data-ark-todo-gone";
+  var CHECK_ACTIONS={done:true,undone:true};
+  var LINK_COLORS={plain:"#0969da",done:"#0969da",open:"#9a6700"};
+  var BASE="all:initial;font:500 12px/1.4 system-ui,sans-serif;cursor:pointer;-webkit-tap-highlight-color:transparent;";
   var style=document.createElement("style");
-  style.textContent="["+DONE_ATTR+"]{text-decoration:line-through;opacity:.55;}";
+  style.textContent="["+DONE_ATTR+"]{text-decoration:line-through;opacity:.55;}["+GONE_ATTR+"]{display:none!important;}";
   (document.head||document.documentElement).appendChild(style);
   function send(id,action){
     if(port)port.postMessage({type:"ark:diagram-todo-action",id:id,action:action});
   }
-  function buttons(item){
-    var wrap=document.createElement("span");
-    wrap.setAttribute("style","display:inline-flex;flex-wrap:wrap;gap:4px;margin-left:6px;vertical-align:middle;text-decoration:none;");
+  function press(el,item,spec){
+    el.type="button";
+    el.setAttribute("data-action",spec.action);
+    el.setAttribute("aria-label",spec.label);
+    el.title=spec.label;
+    el.addEventListener("click",function(event){
+      event.preventDefault();
+      event.stopPropagation();
+      send(item.id,spec.action);
+    });
+    return el;
+  }
+  // The round check at the head of the row: done when empty, undone when checked
+  function check(item){
     for(var i=0;i<item.buttons.length;i++){
-      (function(spec){
-        var el=document.createElement("button");
-        el.type="button";
+      var spec=item.buttons[i];
+      if(!CHECK_ACTIONS[spec.action])continue;
+      var el=press(document.createElement("button"),item,spec);
+      var on=spec.action==="undone";
+      el.textContent=on?"\u2713":"";
+      el.setAttribute("style",BASE+"display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;width:16px;height:16px;margin:0 6px 0 0;vertical-align:-2px;border-radius:50%;font:700 11px/1 system-ui,sans-serif;"+(on?"background:#1a7f37;color:#fff;border:1.5px solid #1a7f37;":"background:#fff;color:transparent;border:1.5px solid #8c959f;"));
+      return el;
+    }
+    return null;
+  }
+  // The other actions, after the text: small text buttons, and a muted × for remove
+  function actions(item){
+    var wrap=document.createElement("span");
+    wrap.setAttribute("style","display:inline;margin-left:6px;white-space:normal;");
+    for(var i=0;i<item.buttons.length;i++){
+      var spec=item.buttons[i];
+      if(CHECK_ACTIONS[spec.action])continue;
+      var el=press(document.createElement("button"),item,spec);
+      if(spec.action==="remove"){
+        el.textContent="\u00d7";
+        el.setAttribute("style",BASE+"display:inline-block;padding:0 4px;margin-left:2px;color:#8c959f;font-size:15px;line-height:1;vertical-align:-1px;");
+      }else{
         el.textContent=spec.label;
-        el.setAttribute("data-action",spec.action);
-        el.setAttribute("style",BUTTON_STYLE+(TONES[spec.tone]||TONES.plain));
-        el.addEventListener("click",function(event){
-          event.preventDefault();
-          event.stopPropagation();
-          send(item.id,spec.action);
-        });
-        wrap.appendChild(el);
-      })(item.buttons[i]);
+        el.setAttribute("style",BASE+"display:inline-block;padding:0 4px;color:"+(LINK_COLORS[spec.tone]||LINK_COLORS.plain)+";text-decoration:underline;text-underline-offset:2px;text-decoration-color:rgba(9,105,218,.35);white-space:nowrap;");
+      }
+      wrap.appendChild(el);
     }
     return wrap;
+  }
+  function host(child){
+    var h=document.createElement("span");
+    h.setAttribute(BAR_ATTR,"");
+    h.setAttribute("style","all:initial;display:inline;");
+    h.attachShadow({mode:"open"}).appendChild(child);
+    return h;
   }
   function clearBars(){
     var bars=document.querySelectorAll("["+BAR_ATTR+"]");
     for(var i=0;i<bars.length;i++)if(bars[i].parentNode)bars[i].parentNode.removeChild(bars[i]);
-    var done=document.querySelectorAll("["+DONE_ATTR+"]");
-    for(var j=0;j<done.length;j++)done[j].removeAttribute(DONE_ATTR);
+    var marked=document.querySelectorAll("["+DONE_ATTR+"],["+GONE_ATTR+"]");
+    for(var j=0;j<marked.length;j++){marked[j].removeAttribute(DONE_ATTR);marked[j].removeAttribute(GONE_ATTR);}
   }
   var trayHost=null;
   function renderTray(items){
@@ -100,10 +134,12 @@ export const TODO_LAYER = `<script id="${DIAGRAM_TODO_LAYER_MARKER}">
         var li=document.createElement("li");
         li.setAttribute("data-ark-tray-todo",items[i].id);
         li.setAttribute("style","padding:5px 0;border-top:1px solid #eaeef2;");
+        var mark=check(items[i]);
+        if(mark)li.appendChild(mark);
         var text=document.createElement("span");
         text.textContent=items[i].text;
         li.appendChild(text);
-        li.appendChild(buttons(items[i]));
+        li.appendChild(actions(items[i]));
         list.appendChild(li);
       }
       box.appendChild(list);
@@ -161,17 +197,17 @@ export const TODO_LAYER = `<script id="${DIAGRAM_TODO_LAYER_MARKER}">
     for(var i=0;i<targets.length;i++){
       var id=targets[i].getAttribute("data-ark-todo");
       var item=byId[id];
-      if(!item)continue;
+      // Not in the state: the TODO was removed (or never existed). Hide the row until
+      // Claude redraws the diagram, so a removed TODO does not look left behind
+      if(!item){targets[i].setAttribute(GONE_ATTR,"");continue;}
       if(item.done)targets[i].setAttribute(DONE_ATTR,"");
       // An HTML child of an SVG element is not rendered, so the buttons could not be
       // pressed there. Leave the TODO to the tray instead
       if(targets[i].namespaceURI==="http://www.w3.org/2000/svg")continue;
       drawn[id]=true;
-      var host=document.createElement("span");
-      host.setAttribute(BAR_ATTR,"");
-      host.setAttribute("style","all:initial;display:inline;");
-      host.attachShadow({mode:"open"}).appendChild(buttons(item));
-      targets[i].appendChild(host);
+      var mark=check(item);
+      if(mark)targets[i].insertBefore(host(mark),targets[i].firstChild);
+      targets[i].appendChild(host(actions(item)));
     }
     var rest=[];
     for(var j=0;j<state.items.length;j++){
