@@ -2,7 +2,7 @@
  * 分岐TODOから会話を始めるときに、Dashboard が使う純粋な判定。
  * - 元のworktreeのリポジトリとブランチ (新しいタスクのダイアログの初期値)
  * - worktreeのパスからセッションを引く (セッションが現れたら選ぶ待ちに使う)
- * - 始めた先のセッションへ移動できるか (TodoPane が「始める」の代わりに出すボタン)
+ * - 始めた先のセッションへ移動できるか (図のTODOが「始める」の代わりに出すボタン。board-todo.ts)
  */
 
 import type { ManagedSession, Todo, Worktree } from "@ark/shared";

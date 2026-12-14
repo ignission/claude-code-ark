@@ -1,10 +1,21 @@
 /**
- * ボードに描かれた分岐TODOの状態とボタンを決める、純粋な部分。
+ * 分岐TODOの状態とボタンを決める、純粋な部分。TODOはタブで一覧にせず、図の上で見せる。
  *
- * ボードの中の層 (server の diagram-todo-layer.ts) はボタンを並べるだけで、何を押せるかは
- * ここで決めて port で送る。決め方は TODO ペインの行 (TodoPane.tsx の TodoRow) と同じ:
- * 完了した行は「戻す」、始めた先のセッションがある行は「へ移動」と「完了」、それ以外は
- * 「ここで話す」「別worktreeで」(行き先のリポジトリがあれば「<名前> で始める」) と「完了」。
+ * 会話で保留にした話題を Claude が todo_add で足し、人が図の上で完了・削除する (Claude は消せない)。
+ * 図に `data-ark-todo` で描かれたTODOには図の中の層 (server の diagram-todo-layer.ts) がボタンを付け、
+ * 描かれていない未完了のTODOは層が左下の一覧に出す。図を見せていない間は、親が同じボタンで並べる
+ * (BoardTodoList.tsx)。層はボタンを並べるだけで、何を押せるかはここで決めて port で送る。
+ *
+ * - 完了したTODOは「戻す」と「消す」
+ * - 始めた先のセッションがいまあるTODOは、始めるボタンを出さず「<名前> へ移動」と「完了」だけを出す
+ *   (判定は todo-start.ts の todoStartedSessionPath)。同じTODOからセッションを二重に作らないため。
+ *   このTODOを完了にすると、確認のあとで始めた先のセッションとworktreeを消して完了にする。
+ *   worktreeの削除は未コミットの変更も消すので、確認を挟む (確認は親の画面で出す。図の iframe は
+ *   sandbox なのでダイアログを出せない)
+ * - 行き先のリポジトリを持つTODO (todo_add の repo) は「<リポジトリ名> で始める」だけを出し、
+ *   「ここで話す」は出さない。別のリポジトリの仕事を、置いたセッションが自分で始めてしまうため
+ * - それ以外の未完了のTODOは「ここで話す」「別worktreeで」と「完了」「消す」。元のworktreeが
+ *   消えていれば始めるボタンは出さない。「ここで話す」は下書きを入れるだけで送らない
  *
  * 層から返る操作は図の中から来るので信用しない。形を確かめ、id がこの worktree の
  * TODO であるかは呼び出し側 (DiagramPane) が確かめる。
@@ -29,7 +40,7 @@ export type BoardTodoAction = (typeof BOARD_TODO_ACTIONS)[number];
 export interface BoardTodoButton {
   action: BoardTodoAction;
   label: string;
-  /** 層の色。done は緑、open は黄色 (TODO ペインの「完了」「へ移動」と同じ配色) */
+  /** 層の色。done は緑、open は黄色 (「完了」は緑、「へ移動」は黄色) */
   tone: "plain" | "done" | "open";
 }
 
@@ -51,7 +62,7 @@ export interface BoardTodoEnv {
   canStartInNewWorktree: (todo: Todo) => boolean;
 }
 
-/** 始めた先のセッションへ移動できるなら、そのパス (TODO ペインと同じ判定) */
+/** 始めた先のセッションへ移動できるなら、そのパス  */
 export function boardTodoStartedPath(
   todo: Todo,
   env: Pick<BoardTodoEnv, "worktreeLabel" | "canOpenWorktree">

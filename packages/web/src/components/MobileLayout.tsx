@@ -162,11 +162,6 @@ interface MobileLayoutProps {
   sessionTodoCounts?: Map<string, number>;
   /** 終わったがまだ見ていないsessionId (いま見ているものは除いたもの) */
   sessionUnseenDone?: ReadonlySet<string>;
-  /** 「TODO」モードの本文。他の worktree の見出しからセッションを開く操作を受け取る */
-  renderTodoPane?: (
-    session: ManagedSession,
-    openWorktree: (worktreePath: string) => void
-  ) => ReactNode;
   /** worktreePath → 表示名 (一覧の行とTask 10のヘッダーの主ラベル) */
   worktreeDisplayNames: Map<string, string>;
   onSetWorktreeDisplayName?: (
@@ -241,7 +236,6 @@ export function MobileLayout({
   sessionPrStatuses,
   sessionUnseenDone,
   sessionTodoCounts,
-  renderTodoPane,
   worktreeDisplayNames,
   onSetWorktreeDisplayName,
   onCreateWorktreeForRepo,
@@ -279,19 +273,6 @@ export function MobileLayout({
       onSelectSession(sessionId);
     },
     [onSelectSession, onChangeActiveTab, onChangeSessionSubView]
-  );
-
-  // TODO の見出しから、その worktree のセッションを一覧で開いたときと同じ操作で開く
-  const openWorktreeSession = useCallback(
-    (worktreePath: string) => {
-      for (const [sessionId, session] of sessions) {
-        if (session.worktreePath === worktreePath) {
-          handleOpenSession(sessionId);
-          return;
-        }
-      }
-    },
-    [sessions, handleOpenSession]
   );
 
   // 一覧画面に戻る
@@ -489,7 +470,6 @@ export function MobileLayout({
                   homeWorktreePath != null &&
                   session.worktreePath === homeWorktreePath
                 }
-                todoPane={renderTodoPane?.(session, openWorktreeSession)}
                 onSendMessage={message => onSendMessage(sessionId, message)}
                 onSendKey={key => onSendKey(sessionId, key)}
                 onDeleteSession={() => onDeleteSession(sessionId, worktree)}

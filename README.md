@@ -93,7 +93,7 @@ The mobile UI has its own session list, chat view, terminal with quick keys, and
 - Use a different Claude account per repository (Linux only).
 - Use Ark in English or Japanese. It follows your browser's language, and you can switch it from the Ark menu at the top of the session list. The macOS app's own dialogs follow the system language.
 - When Claude finishes a piece of work, up to three next actions appear as buttons above the chat input. Tap one and its instruction is sent as is. See [Next actions](#next-actions).
-- Keep topics set aside mid-conversation in the TODO tab. Press the TODO button to the left of the chat input and Claude writes the topics it set aside down as TODOs. Only you can complete or delete one. See [Branch TODOs](#branch-todos).
+- Keep topics set aside mid-conversation as TODOs on the board. Press the TODO button to the left of the chat input and Claude writes the topics it set aside down as TODOs. Only you can complete or delete one. See [Branch TODOs](#branch-todos).
 - Start a session in a new worktree from just a prompt (the name is optional): without a parent from the list header or a repository heading, or as a child task split off a session row. See [New tasks](#new-tasks).
 
 ## How it works
@@ -181,9 +181,9 @@ Ark prints a QR code and a temporary `*.trycloudflare.com` URL protected by a ra
 
 Topics set aside mid-conversation are kept as TODOs. Press the TODO button to the left of the chat input, and Claude writes down the topics it put off in this conversation with the MCP tool `todo_add`. Type something first, and that text becomes the TODO. The diagram button next to it works the same way: it asks Claude to draw the last explanation (or the text you typed) on the board as a comic, with panels and speech bubbles.
 
-TODOs show in the right pane's TODO tab, as counts in the sidebar, and in the mobile TODO view. Claude cannot complete or delete a TODO.
+TODOs are not listed in a tab; you see them on the board. When Claude draws a TODO on a board and puts `data-ark-todo="<id>"` on that element, Ark adds the buttons there. Open TODOs that are not drawn are listed in the lower left of the board ("TODOs not on the board"), and the board pane shows the same list when no diagram is open. The number of open TODOs shows on the session row and next to the Board tab. Claude cannot complete or delete a TODO.
 
-From a TODO row you can start a conversation on that topic in the original session or in a new worktree. In the original session, the TODO text goes into the chat input as a draft and you press send yourself. In a new worktree, the [New task](#new-tasks) dialog opens with the task name set to the short English name Claude gave when adding the TODO (or `todo-<first 6 chars of id>`); starting it sends the TODO text as the first message, with the original worktree as the parent. The TODO row shows where you started it. While the session you started in a new worktree is still there, the start buttons on that row are replaced by a yellow "Go to <name>" button that opens that session (a second one is not started from the same TODO). The "Done" button next to it, or the checkbox on the left, asks for confirmation, then deletes the session and worktree you started and marks the row as done (uncommitted changes are lost). Delete the session and the row goes back to the start buttons.
+From the buttons of a TODO you can start a conversation on that topic in the original session ("Discuss here") or in a new worktree ("New worktree"). In the original session, the TODO text goes into the chat input as a draft and you press send yourself. In a new worktree, the [New task](#new-tasks) dialog opens with the task name set to the short English name Claude gave when adding the TODO (or `todo-<first 6 chars of id>`); starting it sends the TODO text as the first message, with the original worktree as the parent. While the session you started in a new worktree is still there, the start buttons are replaced by a yellow "Go to <name>" button that opens that session (a second one is not started from the same TODO). The "Done" button next to it asks for confirmation, then deletes the session and worktree you started and marks the TODO as done (uncommitted changes are lost). Delete the session and the start buttons come back.
 
 Existing sessions do not get branch TODOs until `claude` is restarted, because `claude` reads the MCP tool list at startup.
 
@@ -214,7 +214,7 @@ Instead of moving between one session per repository, you can make a single sess
 - Ark opens on the home conversation, and starts the home session if it is not running
 - Ask home for work, and Claude in home hands it out to each repository with `task_start` and its `repo`, and answers how it is going with `task_list`
 - Type `@` in the chat input to pick from the repositories Ark knows. The input gets `@name`, which is replaced with the repository's absolute path when you send (the conversation keeps showing `@name`). This works in any conversation
-- TODOs that Claude in home adds with `todo_add` are listed in the TODO tab of the home conversation. A TODO with `repo` starts as a new task in that repository when you choose to start it in a new worktree
+- TODOs that Claude in home adds with `todo_add` show on the board of the home conversation. A TODO with `repo` starts as a new task in that repository with "Start in <repo name>"
 - "Unset home" in the home row's menu brings the previous layout back
 
 Ark never adds instructions to the home session. What home does is decided by that directory's `CLAUDE.md` and `.claude/`.

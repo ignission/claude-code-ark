@@ -1095,6 +1095,21 @@ describe("PC 右の作業エリア (図 / ファイル)", () => {
     expect(diagramEl(container)).toBeNull();
   });
 
+  it("以前の「TODO」のタブの保存値は「図」として開き、TODOのタブは出さない", () => {
+    localStorage.setItem("ark-split-show-board", "1");
+    localStorage.setItem("ark-split-right-tab", "todo");
+    const container = mount(
+      paneSection(makeSession("wa-todo"), true, { filePane })
+    );
+    expect(selectedTab(container)).toBe("図");
+    expect(
+      Array.from(container.querySelectorAll('[role="tab"]')).map(
+        el => el.textContent
+      )
+    ).toEqual(["図", "ファイル"]);
+    expect(isHidden(diagramEl(container))).toBe(false);
+  });
+
   it("filePane が無ければ「ファイル」のタブを出さず、保存値が files でも図を見せる", () => {
     localStorage.setItem("ark-split-show-board", "1");
     localStorage.setItem("ark-split-right-tab", "files");

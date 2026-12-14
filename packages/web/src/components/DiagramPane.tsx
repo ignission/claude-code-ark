@@ -10,8 +10,10 @@
  * クリップボードへ書く (書き方は board-copy-image.ts)。
  *
  * 図に `data-ark-todo` で描かれた分岐TODOには、図の中の層がボタンを付ける。何を押せるかは
- * board-todo.ts で決めて port で送り、押された操作は TODO ペインと同じ操作で行う。
+ * board-todo.ts で決めて port で送り、押された操作は Dashboard が渡す操作 (board-todo-context.ts) で行う。
  * 操作の id は図の中から来るので、この worktree のTODOでなければ何もしない。
+ * 図を見せていない (図が無い、選んでいない、読めない) 間は層が動かないので、未完了のTODOを
+ * 親が同じボタンで並べる (BoardTodoList.tsx)。TODOのタブは無いので、ここで出さないと見えなくなる。
  *
  * 図の `data-ark-next` には、入力欄の上にいま出ている次の一手を層が並べる。中身と押したときの
  * 送り方は入力欄 (SplitChatPane.tsx) が board-next-actions-store.ts に置いたもの。
@@ -84,6 +86,7 @@ import {
   joinDeleteMessages,
   shouldRefreshDiagramList,
 } from "../lib/diagram-delete-state";
+import { BoardTodoList } from "./BoardTodoList";
 import {
   DiagramImageZoom,
   type DiagramZoomedImage,
@@ -968,6 +971,14 @@ export function DiagramPane({
     );
   }, [relPath, settleCopy]);
 
+  // 図を見せていない間は図の中の層が動かないので、TODOは親が同じボタンで並べる
+  const fallbackTodos = boardTodos ? (
+    <BoardTodoList
+      items={boardTodoMessage(boardTodos, worktreePath).items}
+      onAction={handleBoardTodoAction}
+    />
+  ) : null;
+
   return (
     <div ref={rootRef} className="relative flex h-full flex-col">
       {zoomedImage && (
@@ -1002,12 +1013,14 @@ export function DiagramPane({
       )}
       <div className="relative min-h-0 flex-1">
         {!relPath ? (
-          <div className="flex h-full items-center justify-center p-4 text-sm text-muted-foreground">
+          <div className="flex h-full flex-col items-center justify-center gap-4 overflow-y-auto p-4 text-sm text-muted-foreground">
             {getDiagramEmptyState(diagrams.length)}
+            {fallbackTodos}
           </div>
         ) : error ? (
-          <div className="flex h-full items-center justify-center p-4 text-sm text-destructive">
+          <div className="flex h-full flex-col items-center justify-center gap-4 overflow-y-auto p-4 text-sm text-destructive">
             {error}
+            {fallbackTodos}
           </div>
         ) : html === null ? (
           <div className="flex h-full items-center justify-center p-4 text-sm text-muted-foreground">

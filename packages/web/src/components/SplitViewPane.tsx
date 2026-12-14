@@ -44,7 +44,7 @@
  * - 「Git」の中身も呼び出し側が `gitPane` で渡す。マウントの扱いは「ファイル」と同じ
  *   (初めて見せるまでマウントせず、見せたあとは hidden で残す)。
  *   自動で「Git」へ替えることは無い
- * - 「TODO」の中身も呼び出し側が `todoPane` で渡す。選んでいる間だけマウントする
+ * - TODOのタブは持たない。分岐TODOは「図」の上で見せ、未完了の件数を「図」のタブに出す
  * - ピーク: 図のコードリンクを踏むと、タブは替えずに「図」の本体を左右に割り、
  *   図の横へコードを出す。中身は呼び出し側が `peek` で渡す。作業エリアを閉じても
  *   外さない (未保存の編集を保つ)
@@ -117,7 +117,7 @@ const STORAGE_KEY_LEFT_WIDTH = "ark-split-left-width";
 const STORAGE_KEY_SHOW_WORK_AREA = "ark-split-show-board";
 const STORAGE_KEY_RIGHT_TAB = "ark-split-right-tab";
 
-type RightTab = "board" | "files" | "git" | "todo";
+type RightTab = "board" | "files" | "git";
 
 const RIGHT_TABS: readonly {
   value: RightTab;
@@ -127,7 +127,6 @@ const RIGHT_TABS: readonly {
   { value: "board", label: m.chat.panel.tabBoard, icon: VIEW_MODE_ICONS.board },
   { value: "files", label: m.chat.panel.tabFiles, icon: VIEW_MODE_ICONS.files },
   { value: "git", label: "Git", icon: VIEW_MODE_ICONS.git },
-  { value: "todo", label: "TODO", icon: VIEW_MODE_ICONS.todo },
 ];
 
 /** 上部バーの1タップ操作と `…`、端末の窓の操作に共通の見た目 (32px・角丸・押すと紙色) */
@@ -194,9 +193,10 @@ interface SplitViewPaneProps {
    * 「ファイル」と同じく、1 度見せたら見えていない間もマウントしたまま
    */
   gitPane?: (visible: boolean) => ReactNode;
-  /** 「TODO」の中身。選んでいる間だけマウントする */
-  todoPane?: (visible: boolean) => ReactNode;
-  /** 未完了の件数。タブの横に出す (0 なら出さない) */
+  /**
+   * 未完了の分岐TODOの件数。「図」のタブの横に出す (0 なら出さない)。
+   * TODOはタブで一覧にせず、図の上で見せる (board-todo.ts)
+   */
   todoOpenCount?: number;
   /** live なファイルオープンのたびに増える数。増えたら作業エリアを開いて「ファイル」へ替える */
   fileOpenSeq?: number;
@@ -231,9 +231,8 @@ function readSavedFlag(key: string): boolean {
 function readSavedRightTab(): RightTab {
   try {
     const saved = localStorage.getItem(STORAGE_KEY_RIGHT_TAB);
-    return saved === "files" || saved === "git" || saved === "todo"
-      ? saved
-      : "board";
+    // 以前の「TODO」のタブの保存値は、TODOを見せる「図」として読む
+    return saved === "files" || saved === "git" ? saved : "board";
   } catch {
     return "board";
   }
@@ -308,8 +307,7 @@ export function SplitViewPane(props: SplitViewPaneProps) {
     tab =>
       tab.value === "board" ||
       (tab.value === "files" && hasFilePane) ||
-      (tab.value === "git" && hasGitPane) ||
-      (tab.value === "todo" && props.todoPane !== undefined)
+      (tab.value === "git" && hasGitPane)
   );
   const rightTab: RightTab = rightTabs.some(t => t.value === savedRightTab)
     ? savedRightTab
@@ -784,7 +782,7 @@ export function SplitViewPane(props: SplitViewPaneProps) {
                       >
                         <tab.icon className="size-4" aria-hidden="true" />
                         <span>{tab.label}</span>
-                        {tab.value === "todo" &&
+                        {tab.value === "board" &&
                           (props.todoOpenCount ?? 0) > 0 && (
                             <span className="rounded-sm bg-muted px-1.5 font-mono text-[11px] leading-4 text-muted-foreground tabular-nums">
                               {props.todoOpenCount}
@@ -877,18 +875,6 @@ export function SplitViewPane(props: SplitViewPaneProps) {
                   )}
                 >
                   {props.gitPane(gitPaneVisible)}
-                </div>
-              )}
-
-              {/* TODO。軽いので選んでいる間だけマウントする */}
-              {props.todoPane && rightTab === "todo" && (
-                <div
-                  role="tabpanel"
-                  id={rightPanelDomId("todo")}
-                  aria-labelledby={rightTabDomId("todo")}
-                  className="min-h-0 flex-1 overflow-hidden"
-                >
-                  {props.todoPane(showWorkArea && props.isActive)}
                 </div>
               )}
             </div>
