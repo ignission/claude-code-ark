@@ -26,8 +26,9 @@
  *   質問が出ている間、本人は先へ進めない。来たなら質問はもう画面に無い
  * - SessionStart (compact 以外) と SessionEnd で終わり
  * - 状態ファイルが質問の受信より後に更新され、waiting 以外なら終わり (`isAuqEndedByCli`)。
- *   Esc で閉じたときはこれしか手がかりが無い。`/proc` の無い環境では使えず、Esc で閉じた
- *   質問は次の hook が来るまで残る
+ *   Esc で閉じたときはこれしか手がかりが無い。`/proc` の無い環境では状態ファイルを
+ *   使えないので、画面が入力待ちのまま `SCREEN_STALE_MS` 過ぎたら終わりにする
+ *   (`isAuqEndedByScreen`)
  *
  * 記録はメモリにだけ持つ。サーバーを再起動すると、画面に出たままの質問も忘れる
  * (端末の画面には残るので答えられる。端末を自動で開けないだけ)。
@@ -60,6 +61,7 @@ import { db } from "./database.js";
 import { getDataDir } from "./paths.js";
 import {
   ARK_SESSION_ENV,
+  SCREEN_STALE_MS,
   SESSION_HOOK_EVENTS,
   SESSION_HOOK_PATH,
   SESSION_HOOK_QUERY,
@@ -160,6 +162,23 @@ export function nextPendingAuq(
   }
   // 質問した本人が先へ進んだ = 質問はもう画面に無い
   return ev.agentId === prev.agentId ? null : prev;
+}
+
+/**
+ * `/proc` の無い環境 (状態ファイルを読めない) で、画面から質問が終わったと言えるか。
+ * 最終の状態が入力待ち (IDLE / READY) のまま、受信から `SCREEN_STALE_MS` 過ぎたら終わり
+ * (Esc で閉じたとき。冒頭のコメント)。質問が出ている間、hook の記録は awaiting なので、
+ * 画面が入力待ちになるのは閉じたあとだけ
+ */
+export function isAuqEndedByScreen(
+  pending: PendingAuq,
+  status: string,
+  now: number
+): boolean {
+  return (
+    (status === "IDLE" || status === "READY") &&
+    now - pending.at > SCREEN_STALE_MS
+  );
 }
 
 /**
@@ -282,13 +301,25 @@ export class AuqHookBridge {
     return next;
   }
 
-  /** 状態ファイルを照らし合わせ、Esc で閉じた質問を終える */
-  reconcileWithCli(
+  /**
+   * 状態ファイル (読めない環境では画面から出した状態) を照らし合わせ、Esc で閉じた
+   * 質問を終える
+   */
+  reconcile(
     sessionId: string,
-    cli: { state: string; updatedAt: number } | null
+    input: {
+      cliSupported: boolean;
+      cli: { state: string; updatedAt: number } | null;
+      status: string;
+      now?: number;
+    }
   ): void {
     const prev = this.pending.get(sessionId);
-    if (prev && isAuqEndedByCli(prev, cli)) this.set(sessionId, prev, null);
+    if (!prev) return;
+    const ended = input.cliSupported
+      ? isAuqEndedByCli(prev, input.cli)
+      : isAuqEndedByScreen(prev, input.status, input.now ?? Date.now());
+    if (ended) this.set(sessionId, prev, null);
   }
 
   getPending(sessionId: string): PendingAuq | null {

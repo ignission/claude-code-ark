@@ -1506,40 +1506,6 @@ export function SplitChatPane({
     ]);
   }, []);
 
-  const applySlashCommand = useCallback(
-    (cmd: SlashCommandInfo) => {
-      setSlashOpen(false);
-      if (cmd.source === "built-in") {
-        onSendMessage(cmd.name);
-        appendLocalSlashCommand(cmd.name);
-        setInputValue("");
-        return;
-      }
-      setInputValue(prev => {
-        const lines = prev.split("\n");
-        lines[0] = `${cmd.name} `;
-        return lines.join("\n");
-      });
-    },
-    [onSendMessage, appendLocalSlashCommand]
-  );
-
-  // 入力値が built-in slash command と一致するか判定する
-  const matchBuiltInSlashCommand = useCallback(
-    (value: string): { name: string; args?: string } | null => {
-      const firstLine = value.split("\n")[0]?.trim() ?? "";
-      if (!firstLine.startsWith("/")) return null;
-      const [head, ...rest] = firstLine.split(/\s+/);
-      const cmd = slashCommands.find(
-        c => c.source === "built-in" && c.name === head
-      );
-      if (!cmd) return null;
-      const args = rest.join(" ").trim();
-      return { name: cmd.name, args: args || undefined };
-    },
-    [slashCommands]
-  );
-
   // 回答待ちの AskUserQuestion。始まりも終わりもサーバーが決めて session:auq で送るので、
   // 受けた値をそのまま映す (auq-hook-bridge.ts)。回答は端末で行い、このペインは
   // 回答待ちを親へ知らせるだけで、カードは出さない
@@ -1565,10 +1531,58 @@ export function SplitChatPane({
     };
   }, [socket, session.id]);
 
+  // 購読していない間 (表示中でないペイン) は session:auq が届かず、持っている値は古くなる。
+  // セッションを替えたときと表示が切り替わったときに捨て、購読し直してサーバーが送る値を待つ
   // biome-ignore lint/correctness/useExhaustiveDependencies(session.id): セッション切替を検知して回答待ちを破棄するための意図的な依存
+  // biome-ignore lint/correctness/useExhaustiveDependencies(isActive): 表示の切り替えで回答待ちを破棄するための意図的な依存
   useEffect(() => {
     setActiveAuq(null);
-  }, [session.id]);
+  }, [session.id, isActive]);
+
+  // 質問が端末に出ている間は、入力欄からは送らない。送ると文字が質問の画面に入り、Enter で
+  // 選択中の選択肢 (1 番) が選ばれてしまう。入力欄の文は残し、端末を開いて答えてもらう。
+  // 送らなかったら true を返す
+  const holdWhileAuq = useCallback((): boolean => {
+    if (!activeAuq) return false;
+    toast.info(m.chat.composer.answerQuestionInTerminal);
+    onOpenTerminal?.();
+    return true;
+  }, [activeAuq, onOpenTerminal]);
+
+  const applySlashCommand = useCallback(
+    (cmd: SlashCommandInfo) => {
+      setSlashOpen(false);
+      if (cmd.source === "built-in") {
+        if (holdWhileAuq()) return;
+        onSendMessage(cmd.name);
+        appendLocalSlashCommand(cmd.name);
+        setInputValue("");
+        return;
+      }
+      setInputValue(prev => {
+        const lines = prev.split("\n");
+        lines[0] = `${cmd.name} `;
+        return lines.join("\n");
+      });
+    },
+    [onSendMessage, appendLocalSlashCommand, holdWhileAuq]
+  );
+
+  // 入力値が built-in slash command と一致するか判定する
+  const matchBuiltInSlashCommand = useCallback(
+    (value: string): { name: string; args?: string } | null => {
+      const firstLine = value.split("\n")[0]?.trim() ?? "";
+      if (!firstLine.startsWith("/")) return null;
+      const [head, ...rest] = firstLine.split(/\s+/);
+      const cmd = slashCommands.find(
+        c => c.source === "built-in" && c.name === head
+      );
+      if (!cmd) return null;
+      const args = rest.join(" ").trim();
+      return { name: cmd.name, args: args || undefined };
+    },
+    [slashCommands]
+  );
 
   // 回答待ちを親へ知らせる (端末を開くのと、モバイルの状態の帯と音声モードが使う)
   const hasActiveAuq = activeAuq !== null;
@@ -1776,13 +1790,7 @@ export function SplitChatPane({
 
   const submitText = (value: string, options?: { keepDraft?: boolean }) => {
     if (!value) return;
-    // 質問が端末に出ている間は送らない。送ると文字が質問の画面に入り、Enter で
-    // 選択中の選択肢 (1 番) が選ばれてしまう。入力欄の文は残し、端末を開いて答えてもらう
-    if (activeAuq) {
-      toast.info(m.chat.composer.answerQuestionInTerminal);
-      onOpenTerminal?.();
-      return;
-    }
+    if (holdWhileAuq()) return;
     // Esc で入力欄へ戻すのは、書いたままの文 (`@名前`)。送るのは絶対パスへ置き換えた文
     lastSubmittedRef.current = value;
     const sent = expandRepoMentions(value, repoMentions);

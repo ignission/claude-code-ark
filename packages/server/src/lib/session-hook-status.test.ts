@@ -659,4 +659,13 @@ describe("findSessionIdByCwd", () => {
     expect(findSessionIdByCwd("/w/app-old/src", sessions)).toBe("sibling");
     expect(findSessionIdByCwd("/w/application", sessions)).toBeNull();
   });
+
+  it("空の worktree は採らず、ルートの worktree は全体を含む", () => {
+    expect(
+      findSessionIdByCwd("/outside", [{ id: "empty", worktreePath: "" }])
+    ).toBeNull();
+    expect(
+      findSessionIdByCwd("/outside", [{ id: "root", worktreePath: "/" }])
+    ).toBe("root");
+  });
 });

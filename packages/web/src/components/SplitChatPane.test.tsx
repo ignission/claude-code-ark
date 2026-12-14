@@ -86,7 +86,9 @@ function renderChat(
   const { socket, emitServer } = createFakeSocket(slashCommands);
   const onSendMessage = vi.fn();
   const onSendKey = vi.fn();
-  const container = mount(
+  const element = (
+    more: Partial<ComponentProps<typeof SplitChatPane>> = {}
+  ) => (
     <SplitChatPane
       socket={socket}
       session={makeSession("s1")}
@@ -94,9 +96,14 @@ function renderChat(
       onSendMessage={onSendMessage}
       onSendKey={onSendKey}
       {...overrides}
+      {...more}
     />
   );
-  return { container, emitServer, onSendMessage, onSendKey };
+  const container = mount(element());
+  const { root } = mountedRoots[mountedRoots.length - 1];
+  const rerender = (more: Partial<ComponentProps<typeof SplitChatPane>>) =>
+    act(() => root.render(element(more)));
+  return { container, emitServer, onSendMessage, onSendKey, rerender };
 }
 
 const line = (record: unknown) => JSON.stringify(record);
@@ -689,6 +696,48 @@ describe("SplitChatPane: スラッシュコマンドの補完", () => {
       expect(anchor?.contains(strip)).toBe(false);
     }
   );
+});
+
+describe("SplitChatPane: 回答待ちの間の送信", () => {
+  const QUESTION = {
+    id: "toolu_1",
+    questions: [{ question: "どちら?", options: [{ label: "A" }] }],
+  };
+
+  it("組み込みコマンドを補完から選んでも送らず、入力欄を残して端末を開く", () => {
+    const onOpenTerminal = vi.fn();
+    const { container, emitServer, onSendMessage } = renderChat(
+      { onOpenTerminal },
+      [{ name: "/clear", source: "built-in" }]
+    );
+    emitServer("session:auq", { sessionId: "s1", auq: QUESTION });
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="メッセージ"]'
+    ) as HTMLTextAreaElement;
+    typeInto(textarea, "/cl");
+    const item = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="chat-slash-menu"] button'
+      )
+    ).find(b => b.textContent?.includes("/clear"));
+    act(() => {
+      item?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    });
+    expect(onSendMessage).not.toHaveBeenCalled();
+    expect(onOpenTerminal).toHaveBeenCalledTimes(1);
+    expect(textarea.value).toBe("/cl");
+  });
+
+  it("表示中でなくなったら (購読をやめたら) 回答待ちを捨てる", () => {
+    const onActiveAuqChange = vi.fn();
+    const { emitServer, rerender } = renderChat({ onActiveAuqChange });
+    emitServer("session:auq", { sessionId: "s1", auq: QUESTION });
+    expect(onActiveAuqChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ toolUseId: "toolu_1" })
+    );
+    rerender({ isActive: false });
+    expect(onActiveAuqChange).toHaveBeenLastCalledWith(null);
+  });
 });
 
 describe("SplitChatPane: 作業中の表示", () => {

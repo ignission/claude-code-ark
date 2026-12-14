@@ -23,6 +23,7 @@ import {
   AuqHookBridge,
   type AuqHookEvent,
   isAuqEndedByCli,
+  isAuqEndedByScreen,
   nextPendingAuq,
   type PendingAuq,
   parseAuqHookEvent,
@@ -32,7 +33,7 @@ import {
   BOARD_SESSION_START_HOOK_FILENAME,
 } from "./board-session-start-hook.js";
 import { getDataDir } from "./paths.js";
-import { SESSION_HOOK_EVENTS } from "./session-hook-status.js";
+import { SCREEN_STALE_MS, SESSION_HOOK_EVENTS } from "./session-hook-status.js";
 
 const mockedGetDataDir = vi.mocked(getDataDir);
 const tempDirs: string[] = [];
@@ -328,7 +329,36 @@ describe("isAuqEndedByCli", () => {
   });
 });
 
+describe("isAuqEndedByScreen", () => {
+  const pending: PendingAuq = {
+    id: "toolu_1",
+    at: 1000,
+    agentId: null,
+    questions: QUESTIONS,
+  };
+
+  it("入力待ちのまま SCREEN_STALE_MS 過ぎたら終わり", () => {
+    const later = 1000 + SCREEN_STALE_MS + 1;
+    expect(isAuqEndedByScreen(pending, "IDLE", later)).toBe(true);
+    expect(isAuqEndedByScreen(pending, "READY", later)).toBe(true);
+    expect(isAuqEndedByScreen(pending, "AWAITING", later)).toBe(false);
+    expect(isAuqEndedByScreen(pending, "IDLE", 1000 + SCREEN_STALE_MS)).toBe(
+      false
+    );
+  });
+});
+
 describe("AuqHookBridge - 回答待ちの記録", () => {
+  it("状態ファイルを読めない環境では、画面で終える", () => {
+    const bridge = new AuqHookBridge();
+    bridge.applyHookEvent("s1", ask("toolu_1"), 1000);
+    const mac = { cliSupported: false, cli: null };
+    bridge.reconcile("s1", { ...mac, status: "AWAITING", now: 20_000 });
+    expect(bridge.getPending("s1")?.id).toBe("toolu_1");
+    bridge.reconcile("s1", { ...mac, status: "IDLE", now: 20_000 });
+    expect(bridge.getPending("s1")).toBeNull();
+  });
+
   it("変わったときだけ listener を呼ぶ", () => {
     const bridge = new AuqHookBridge();
     const listener = vi.fn();
@@ -338,9 +368,16 @@ describe("AuqHookBridge - 回答待ちの記録", () => {
     expect(listener).toHaveBeenCalledTimes(1);
     expect(bridge.getPending("s1")?.id).toBe("toolu_1");
 
-    bridge.reconcileWithCli("s1", { state: "waiting", updatedAt: 1200 });
+    const linux = { cliSupported: true, status: "AWAITING" };
+    bridge.reconcile("s1", {
+      ...linux,
+      cli: { state: "waiting", updatedAt: 1200 },
+    });
     expect(listener).toHaveBeenCalledTimes(1);
-    bridge.reconcileWithCli("s1", { state: "idle", updatedAt: 1300 });
+    bridge.reconcile("s1", {
+      ...linux,
+      cli: { state: "idle", updatedAt: 1300 },
+    });
     expect(listener).toHaveBeenLastCalledWith("s1", null);
     expect(bridge.getPending("s1")).toBeNull();
   });

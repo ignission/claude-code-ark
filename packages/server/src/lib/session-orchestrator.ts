@@ -1277,8 +1277,6 @@ export class SessionOrchestrator extends EventEmitter {
         worktreePath: session.worktreePath,
         configDir: this.getSessionConfigDir(session.id),
       });
-      // Esc で閉じた AskUserQuestion には hook が来ない。状態ファイルで終える (auq-hook-bridge.ts)
-      auqHookBridge.reconcileWithCli(session.id, cliRecord);
       // 画面が IDLE でも、現行 transcript に会話が 1 件も無ければ待機に倒す。
       // /clear 直後の画面は空にならない (起動バナー・お知らせ・打った `/clear` が
       // 残る) ので、画面だけでは応答直後と区別できない
@@ -1303,6 +1301,13 @@ export class SessionOrchestrator extends EventEmitter {
           now: Date.now(),
         }
       );
+      // Esc で閉じた AskUserQuestion には hook が来ない。状態ファイルか画面で終える
+      // (auq-hook-bridge.ts)
+      auqHookBridge.reconcile(session.id, {
+        cliSupported: process.platform === "linux",
+        cli: cliRecord,
+        status: bridgeStatus,
+      });
       // 「終わったが、まだ見ていない」に渡す Stop の記録 (session-unseen-done.ts)。
       // この周回で hook の記録を採ったときだけ渡す
       const hookStop = hookAdopted ? hookStopRecordOf(hookEntry) : null;

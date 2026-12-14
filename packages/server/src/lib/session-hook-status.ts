@@ -282,8 +282,11 @@ export function findSessionIdByCwd(
 ): string | null {
   let best: { id: string; depth: number } | null = null;
   for (const session of sessions) {
-    const root = session.worktreePath.replace(/\/+$/, "");
-    if (cwd !== root && !cwd.startsWith(`${root}/`)) continue;
+    // tmux の復元で作業ディレクトリを取れなかったセッションは空になる。どの cwd も含まない
+    if (session.worktreePath === "") continue;
+    const root = session.worktreePath.replace(/(.)\/+$/, "$1");
+    const prefix = root.endsWith("/") ? root : `${root}/`;
+    if (cwd !== root && !cwd.startsWith(prefix)) continue;
     if (!best || root.length > best.depth)
       best = { id: session.id, depth: root.length };
   }
