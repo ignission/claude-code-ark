@@ -15,6 +15,10 @@ export const DIAGRAM_TODO_LAYER_MARKER = "ark-diagram-todo-layer";
  * - 完了した要素には `data-ark-todo-done` を付け、打ち消し線で薄くする
  * - 図に描かれていない未完了のTODOは、左下の一覧に出す (右下は手書きの層のボタン)。
  *   地図を描いていない図でも、TODOが見えなくならないようにする
+ * - SVG の要素に付けたTODOは、打ち消しの印だけ付けて、ボタンは左下の一覧に出す
+ *   (SVG の要素の中に足した HTML は描かれない)
+ * - 図のスクリプトがTODOの要素を差し替えたり足したりしたら、覚えている状態で付け直す
+ *   (親は同じ状態を送り直さないので、層が自分で見張る)
  * - 何を押せるかは親が決める。この層は送られたボタンを並べ、押されたら id と action を
  *   返すだけ。id がこの worktree のTODOかどうかも親が確かめる
  *
@@ -107,19 +111,44 @@ export const TODO_LAYER = `<script id="${DIAGRAM_TODO_LAYER_MARKER}">
     root.appendChild(box);
     document.body.appendChild(trayHost);
   }
+  var observer=null;
+  var scheduled=false;
+  // The diagram's own script may replace or add TODO elements after we decorated them.
+  // Our own changes are not seen: render() stops observing while it edits the DOM
+  // (disconnect also drops the records already queued)
+  function observe(){
+    if(!observer){
+      if(typeof MutationObserver!=="function")return;
+      observer=new MutationObserver(function(){
+        if(scheduled)return;
+        scheduled=true;
+        setTimeout(function(){scheduled=false;render();},0);
+      });
+    }
+    observer.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:["data-ark-todo"]});
+  }
   function render(){
+    if(observer)observer.disconnect();
+    draw();
+    if(state)observe();
+  }
+  function draw(){
     clearBars();
     if(!state)return;
-    var drawn={};
+    // No prototype: an id such as "constructor" must not find an inherited value
+    var drawn=Object.create(null);
     var targets=document.querySelectorAll("[data-ark-todo]");
-    var byId={};
+    var byId=Object.create(null);
     for(var k=0;k<state.items.length;k++)byId[state.items[k].id]=state.items[k];
     for(var i=0;i<targets.length;i++){
       var id=targets[i].getAttribute("data-ark-todo");
       var item=byId[id];
       if(!item)continue;
-      drawn[id]=true;
       if(item.done)targets[i].setAttribute(DONE_ATTR,"");
+      // An HTML child of an SVG element is not rendered, so the buttons could not be
+      // pressed there. Leave the TODO to the tray instead
+      if(targets[i].namespaceURI==="http://www.w3.org/2000/svg")continue;
+      drawn[id]=true;
       var host=document.createElement("span");
       host.setAttribute(BAR_ATTR,"");
       host.setAttribute("style","all:initial;display:inline;");

@@ -329,7 +329,8 @@ export default function Dashboard() {
   }, [sessions, worktreeDisplayNames, worktrees]);
 
   // 分岐TODO。全セッションぶんを 1 回だけ購読し、各ペインへ配る
-  const todos = useTodos(socket);
+  // 図から押したTODOの操作の失敗は、図の中では見せられないのでトーストで出す
+  const todos = useTodos(socket, toast.error);
 
   // TODO の見出しの表示名。セッションがあればサイドバーと同じ出所 (sessionLabels)、
   // セッションを止めただけで worktree が残っていれば自分で付けた名前かブランチ名。

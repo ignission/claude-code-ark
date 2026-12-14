@@ -135,6 +135,33 @@ describe("ボードのTODO", () => {
     expect(document.querySelector("ark-todo-tray")).toBeNull();
   });
 
+  it("継承プロパティの名前の id を、TODOとして扱わない", () => {
+    document.body.innerHTML =
+      '<li data-ark-todo="constructor">x</li><li data-ark-todo="a">y</li>';
+    sendState([{ id: "a", text: "y", done: false, buttons: [done] }]);
+    const items = document.querySelectorAll("li");
+    expect(barButtons(items[0] as Element)).toHaveLength(0);
+    expect(barButtons(items[1] as Element)).toHaveLength(1);
+  });
+
+  it("SVG の要素に付けたTODOは、ボタンを左下の一覧に出す", () => {
+    document.body.innerHTML = '<svg><text data-ark-todo="a">枝</text></svg>';
+    sendState([{ id: "a", text: "枝", done: false, buttons: [done] }]);
+    expect(document.querySelector("text [data-ark-todo-bar]")).toBeNull();
+    expect(tray()?.querySelector("[data-key=tray]")?.textContent).toBe(
+      "TODO (1)"
+    );
+  });
+
+  it("図のスクリプトが要素を差し替えたら、ボタンを付け直す", async () => {
+    document.body.innerHTML = '<ul><li data-ark-todo="a">x</li></ul>';
+    sendState([{ id: "a", text: "x", done: false, buttons: [done] }]);
+    const list = document.querySelector("ul") as HTMLUListElement;
+    list.innerHTML = '<li data-ark-todo="a">x (描き直し)</li>';
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(barButtons(list.querySelector("li") as Element)).toHaveLength(1);
+  });
+
   it("形の合わない状態は無視する", () => {
     document.body.innerHTML = '<li data-ark-todo="a">x</li>';
     sendState([{ id: "a", text: 1, buttons: [done] }]);
