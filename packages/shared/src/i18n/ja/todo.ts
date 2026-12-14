@@ -23,6 +23,13 @@ export const todo = {
   startedIn: (label: string | null) =>
     `→ ${label ?? "削除済みのworktree"}で始めた`,
   deletedWorktree: "削除済み worktree",
+  /** ボードの図に描かれたTODOに付けるボタン (diagram-todo-layer.ts)。図の中なので短くする */
+  boardTalkHere: "ここで話す",
+  boardNewWorktree: "別worktreeで",
+  boardUndone: "戻す",
+  boardRemove: "消す",
+  /** 図に描かれていない未完了のTODOを並べる、左下の一覧の見出し */
+  boardTray: "地図に無いTODO",
   api: {
     noResponse: "サーバーから応答がありません",
   },

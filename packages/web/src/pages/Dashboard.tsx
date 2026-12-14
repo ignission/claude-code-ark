@@ -66,6 +66,10 @@ import {
   usePageAttended,
   withoutAttended,
 } from "@/lib/attending-session";
+import {
+  BoardTodoContext,
+  type BoardTodoContextValue,
+} from "@/lib/board-todo-context";
 import { requestChatDraft } from "@/lib/chat-draft-store";
 import {
   findHomeSession,
@@ -1207,8 +1211,22 @@ export default function Dashboard() {
     removeRepo(path);
   };
 
+  // ボードの図に描かれたTODOへ付けるボタンの操作 (TODO ペインへ渡すものと同じ)
+  const boardTodos: BoardTodoContextValue = {
+    todos: todos.todos,
+    setDone: todos.setDone,
+    remove: todos.remove,
+    finishStarted: handleFinishStartedTodo,
+    openStarted: openStartedTodoSession,
+    startHere: handleStartTodoHere,
+    startInNewWorktree: handleStartTodoInNewWorktree,
+    canStartInNewWorktree: canStartTodoInNewWorktree,
+    worktreeLabel: worktreeLabelOf,
+    canOpenWorktree: canOpenWorktreeSession,
+  };
+
   return (
-    <>
+    <BoardTodoContext.Provider value={boardTodos}>
       {/* F8: 更新通知バナー (Electron 経由のみ。ブラウザ版では何もレンダリングしない) */}
       <UpdateBanner />
       {isMobile ? (
@@ -1778,6 +1796,6 @@ export default function Dashboard() {
         onOpenChange={setShowAboutDialog}
         metrics={hostMetrics}
       />
-    </>
+    </BoardTodoContext.Provider>
   );
 }

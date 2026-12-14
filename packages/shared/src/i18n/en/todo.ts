@@ -21,6 +21,11 @@ export const todo: Messages["todo"] = {
   startedIn: (label: string | null) =>
     `→ Started in ${label ?? "a deleted worktree"}`,
   deletedWorktree: "Deleted worktree",
+  boardTalkHere: "Discuss here",
+  boardNewWorktree: "New worktree",
+  boardUndone: "Undo",
+  boardRemove: "Remove",
+  boardTray: "TODOs not on the board",
   api: {
     noResponse: "No response from the server",
   },

@@ -8,12 +8,17 @@
  *
  * ツールバーの「画像としてコピー」は、図の中の層に図の全体を画像にさせ、親が
  * クリップボードへ書く (書き方は board-copy-image.ts)。
+ *
+ * 図に `data-ark-todo` で描かれた分岐TODOには、図の中の層がボタンを付ける。何を押せるかは
+ * board-todo.ts で決めて port で送り、押された操作は TODO ペインと同じ操作で行う。
+ * 操作の id は図の中から来るので、この worktree のTODOでなければ何もしない。
  */
 import type {
   ClientToServerEvents,
   DiagramDeleteResponse,
   DiagramListItem,
   ServerToClientEvents,
+  Todo,
 } from "@ark/shared";
 import type { CSSProperties, RefObject } from "react";
 import {
@@ -25,6 +30,16 @@ import {
 } from "react";
 import type { Socket } from "socket.io-client";
 import { toast } from "sonner";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import {
   copyImageToClipboard,
   diagramImageFileName,
@@ -40,6 +55,15 @@ import {
   sketchLabels,
   uploadSketch,
 } from "@/lib/board-sketch";
+import {
+  boardTodoStartedPath,
+  buildBoardTodoItems,
+  readBoardTodoActionMessage,
+} from "@/lib/board-todo";
+import {
+  type BoardTodoContextValue,
+  useBoardTodos,
+} from "@/lib/board-todo-context";
 import { requestChatDraft } from "@/lib/chat-draft-store";
 import { m } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
@@ -60,6 +84,30 @@ type TypedSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
 
 /** 層が画像を返すまで待つ上限。長い図でも数秒で返る */
 const COPY_IMAGE_TIMEOUT_MS = 20_000;
+
+/** 始めた先ごと完了にする前の確認を待っているTODO */
+interface BoardTodoFinishTarget {
+  todo: Todo;
+  path: string;
+  label: string;
+}
+
+/** 図の中の層へ送る、この worktree のTODOの状態 */
+function boardTodoMessage(
+  boardTodos: BoardTodoContextValue,
+  worktreePath: string
+) {
+  return {
+    type: "ark:diagram-todos",
+    trayTitle: m.todo.boardTray,
+    items: buildBoardTodoItems(boardTodos.todos, worktreePath, {
+      worktreeLabel: boardTodos.worktreeLabel,
+      canOpenWorktree: boardTodos.canOpenWorktree,
+      canStartHere: true,
+      canStartInNewWorktree: boardTodos.canStartInNewWorktree,
+    }),
+  };
+}
 
 interface PendingCopy {
   /** 層へ送った番号。返ってきた画像がこの頼みへの返事かを見分ける */
@@ -464,6 +512,69 @@ export function DiagramPane({
   // port の受け口は iframe のロード時に作るので、いまの図と接続は ref で渡す
   const targetRef = useRef({ socket, sessionId, worktreePath, relPath });
   targetRef.current = { socket, sessionId, worktreePath, relPath };
+  // 図に描かれたTODOの一覧と操作。port の受け口から最新のものを読むため ref にも置く
+  const boardTodos = useBoardTodos();
+  const boardTodosRef = useRef(boardTodos);
+  boardTodosRef.current = boardTodos;
+  // 最後に層へ送ったTODOの状態。同じものを送り直さない (port を張り替えたら空に戻す)
+  const sentTodoStateRef = useRef<string | null>(null);
+  const [todoFinishTarget, setTodoFinishTarget] =
+    useState<BoardTodoFinishTarget | null>(null);
+
+  const sendTodoState = useCallback(() => {
+    const port = portRef.current;
+    const todos = boardTodosRef.current;
+    if (!port || !todos) return;
+    const message = boardTodoMessage(todos, targetRef.current.worktreePath);
+    const json = JSON.stringify(message);
+    if (json === sentTodoStateRef.current) return;
+    sentTodoStateRef.current = json;
+    port.postMessage(message);
+  }, []);
+
+  // TODOが変わったら (完了・削除・始めた先のセッションの出入り)、図の印をすぐ付け替える
+  useEffect(() => {
+    if (boardTodos) sendTodoState();
+  }, [boardTodos, sendTodoState]);
+
+  const handleBoardTodoAction = useCallback((id: string, action: string) => {
+    const todos = boardTodosRef.current;
+    if (!todos) return;
+    const todo = todos.todos.find(
+      item =>
+        item.id === id && item.worktreePath === targetRef.current.worktreePath
+    );
+    if (!todo) return;
+    switch (action) {
+      case "done": {
+        const path = boardTodoStartedPath(todo, todos);
+        const label = path === null ? null : todos.worktreeLabel(path);
+        if (path !== null && label !== null) {
+          setTodoFinishTarget({ todo, path, label });
+        } else {
+          todos.setDone(todo.id, true);
+        }
+        return;
+      }
+      case "undone":
+        todos.setDone(todo.id, false);
+        return;
+      case "here":
+        todos.startHere(todo);
+        return;
+      case "new":
+        todos.startInNewWorktree(todo);
+        return;
+      case "open": {
+        const path = boardTodoStartedPath(todo, todos);
+        if (path !== null) todos.openStarted(path);
+        return;
+      }
+      case "remove":
+        todos.remove(todo.id);
+        return;
+    }
+  }, []);
 
   const load = useCallback(async () => {
     if (!relPath) return;
@@ -693,6 +804,11 @@ export function DiagramPane({
         ) {
           return;
         }
+        const todoAction = readBoardTodoActionMessage(event.data);
+        if (todoAction) {
+          handleBoardTodoAction(todoAction.id, todoAction.action);
+          return;
+        }
         const scroll = readDiagramScrollMessage(event.data);
         if (scroll) {
           scrollPositionRef.current = scroll;
@@ -781,6 +897,9 @@ export function DiagramPane({
           ...sketchRef.current,
         });
       }
+      // 図に描かれたTODOの状態。新しい port には、前に送ったものも送り直す
+      sentTodoStateRef.current = null;
+      sendTodoState();
       // 同じ図の読み直しなら、見ていた場所へ戻す
       if (scrollPositionRef.current) {
         channel.port1.postMessage({
@@ -789,7 +908,7 @@ export function DiagramPane({
         });
       }
     },
-    [html, settleCopy]
+    [html, settleCopy, handleBoardTodoAction, sendTodoState]
   );
 
   // await を挟まずにクリップボードへ書き始める (Safari はクリックから切れると拒む)
@@ -872,6 +991,44 @@ export function DiagramPane({
           </div>
         )}
       </div>
+      <AlertDialog
+        open={todoFinishTarget !== null}
+        onOpenChange={open => {
+          if (!open) setTodoFinishTarget(null);
+        }}
+      >
+        <AlertDialogContent className="w-[calc(100%-2rem)] max-w-md mx-auto">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {m.todo.finishStartedConfirmTitle}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {todoFinishTarget
+                ? m.todo.finishStartedConfirm(todoFinishTarget.label)
+                : ""}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter className="flex-col gap-2 sm:flex-row">
+            <AlertDialogCancel className="h-12 md:h-10">
+              {m.common.cancel}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90 h-12 md:h-10"
+              onClick={() => {
+                if (todoFinishTarget) {
+                  boardTodosRef.current?.finishStarted(
+                    todoFinishTarget.todo,
+                    todoFinishTarget.path
+                  );
+                }
+                setTodoFinishTarget(null);
+              }}
+            >
+              {m.todo.finishStartedConfirmAction}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
