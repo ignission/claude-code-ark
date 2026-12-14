@@ -9,8 +9,8 @@ export const BOARD_SESSION_START_HOOK_FILENAME =
  * Board MCP を使うセッションへ SessionStart hook で渡す説明。
  * ボードは Claude が自由に書いた HTML を見せるだけで、形式や部品の規約は持たない
  * (部品に当てはめさせると、文章を枠に入れただけの図になった)。頼まれていないのに
- * 描かせる文言も置かない。最後の文は分岐TODO。Claude が自分の判断では足さず、
- * ユーザーに頼まれたとき (入力欄の TODO ボタンを含む) だけ足す。図にTODOを描くときの
+ * 描かせる文言は、会話の地図の文 (下) のほかには置かない。分岐TODOは、Claude が
+ * 自分の判断では足さず、ユーザーに頼まれたとき (入力欄の TODO ボタンを含む) だけ足す。図にTODOを描くときの
  * `data-ark-todo` は、ボタンを付ける層 (diagram-todo-layer.ts) の目印で、置き場所の規約ではない。
  * `data-ark-next` も同じく、次の一手を並べる層 (diagram-next-layer.ts) の目印。
  *
@@ -21,6 +21,12 @@ export const BOARD_SESSION_START_HOOK_FILENAME =
  * この既存の hook に足した文だけで、専用の配達の仕組みは持たない。呼ぶのを最後の
  * 返答の前にさせるのは、返答の本文をターンの最後に残すため (音声モードが読み上げるのは
  * ツール呼び出しより後ろの本文)。
+ *
+ * 会話の地図の文 (短い返答と、毎ターン描き直す地図) も、頼まれていなくても従わせる。
+ * 長い返答を読む、議論の現在地を見失う、の2つの負荷を下げるためのもので、利用者は自分の
+ * CLAUDE.md を dotfiles で管理しているので Ark から配る、とユーザーが決めた (2026-12-15)。
+ * 配り方は next_actions と同じく、この hook に足した文だけ。地図の形は「いま・決まった・
+ * 未決・枝」で、1画面に収まるよう足さずに描き直す (会話の中で、ユーザーが試して決めた形)。
  *
  * 文言は実際のセッションで確かめて決めた。「次の一手があれば呼べる」という控えめな1文
  * では呼ばれず (道具は遅延読み込みで、Claude は呼ぶかどうかを検討もしなかった)、
@@ -36,6 +42,7 @@ export const BOARD_SESSION_CONTEXT = [
   `Write it as a single file at ${DIAGRAM_DIR}/<name>.diagram.html, and put the name to show in the list in <title> (create the parent directory just before writing, only if it does not exist). References to external files, fonts, and images, and network requests, are blocked, so put everything inside the file (images as data URIs or inline SVG). Write links to files in the repository as worktree-relative paths (e.g. src/foo.ts#L10-L24); clicking one opens the file in Ark's file viewer.`,
   'When the user says something like "later" or "put it in the TODOs", add it to this session\'s TODOs with todo_add (after checking the existing ones with todo_list). TODOs are for the human to read later; the human completes and deletes them. When you draw a TODO on a board, put data-ark-todo="<id from todo_list>" on the element that shows it (not inside a link); Ark adds the done and start buttons there and keeps its state current, so do not draw those buttons yourself. Likewise, an empty element with data-ark-next on a board gets the same next_actions buttons that Ark shows above the chat input.',
   "Every time you finish a piece of work for the user (you edited files, ran commands, or investigated something) and at least one concrete next step exists, call next_actions just before you write your final reply, with one to three next steps (if it is a deferred tool, load it with ToolSearch first). Ark shows them as buttons above the chat input, and tapping one sends its prompt as the user's next message; this is how the user continues without typing, so do not leave it out because it slipped your mind. Call it first and write your reply after it, and do not mention the buttons or repeat the steps in the reply. Skip it only when there is truly no next step, or when you are asking the user a question.",
+  `Keep each reply short: the conclusion and the points the user needs, not a full account. In a discussion that goes on for more than a couple of turns, keep a map of the conversation on the board and redraw it at the end of every turn: one file, ${DIAGRAM_DIR}/conversation-map.diagram.html, showing what is being discussed now, what has been decided, what is still open, and the side topics that branched off. Redraw the whole file each time instead of adding to it, so it stays short and fits on one screen without scrolling the chat. Put an empty element with data-ark-next under "now" so the next actions appear there, and draw side topics that are TODOs with data-ark-todo.`,
   "To start a child task that proceeds in another worktree, use task_start instead of creating a git worktree yourself (it starts as an Ark session and sends prompt as the first message. The child appears as its own row in Ark's list). Pass repo to start it in another repository. task_list returns the current state and the last reply of each child you started, so call it to learn what a child said; you do not need to ask the child to report back. To learn when a child finishes, send SendMessage({to: peerName, notify_when_idle: true}) with the peerName that task_start and task_list return (if SendMessage is a deferred tool, load it with ToolSearch first); Claude Code tells you once when the child's turn ends, including a pause partway through the work (e.g. waiting for CI in the background), so read the last reply in the notice (or lastReply from task_list) and, if the child is not done yet, send it again to keep waiting. Ark itself never reports a child's progress to you.",
 ].join("\n");
 

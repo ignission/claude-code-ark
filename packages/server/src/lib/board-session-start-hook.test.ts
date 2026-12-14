@@ -71,3 +71,16 @@ describe("BOARD_SESSION_CONTEXT の次の一手", () => {
     expect(BOARD_SESSION_CONTEXT).toContain("Skip it only when");
   });
 });
+
+describe("BOARD_SESSION_CONTEXT の会話の地図", () => {
+  it("返答を短くし、地図を毎ターン1つのファイルで描き直させる", () => {
+    expect(BOARD_SESSION_CONTEXT).toContain("Keep each reply short");
+    expect(BOARD_SESSION_CONTEXT).toContain("conversation-map.diagram.html");
+    expect(BOARD_SESSION_CONTEXT).toContain(
+      "redraw it at the end of every turn"
+    );
+    expect(BOARD_SESSION_CONTEXT).toContain("instead of adding to it");
+    expect(BOARD_SESSION_CONTEXT).toContain("data-ark-next");
+    expect(BOARD_SESSION_CONTEXT).toContain("data-ark-todo");
+  });
+});
