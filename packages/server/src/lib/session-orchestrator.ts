@@ -18,6 +18,7 @@ import type {
   SpecialKey,
 } from "@ark/shared";
 import { stripAnsi } from "./ansi.js";
+import { auqHookBridge } from "./auq-hook-bridge.js";
 import type {
   BoardMcpServer,
   BoardSessionRegistry,
@@ -1243,6 +1244,7 @@ export class SessionOrchestrator extends EventEmitter {
     const allSessions = tmuxManager.getAllSessions();
     // 停止・再起動で消えたセッションの hook の記録を捨てる
     sessionHookStatusStore.retainOnly(allSessions.map(session => session.id));
+    auqHookBridge.retainOnly(allSessions.map(session => session.id));
     const previews: Array<{
       sessionId: string;
       activityText: string;
@@ -1299,6 +1301,13 @@ export class SessionOrchestrator extends EventEmitter {
           now: Date.now(),
         }
       );
+      // Esc で閉じた AskUserQuestion には hook が来ない。状態ファイルか画面で終える
+      // (auq-hook-bridge.ts)
+      auqHookBridge.reconcile(session.id, {
+        cliSupported: process.platform === "linux",
+        cli: cliRecord,
+        status: bridgeStatus,
+      });
       // 「終わったが、まだ見ていない」に渡す Stop の記録 (session-unseen-done.ts)。
       // この周回で hook の記録を採ったときだけ渡す
       const hookStop = hookAdopted ? hookStopRecordOf(hookEntry) : null;

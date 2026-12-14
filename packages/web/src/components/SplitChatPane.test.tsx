@@ -86,7 +86,9 @@ function renderChat(
   const { socket, emitServer } = createFakeSocket(slashCommands);
   const onSendMessage = vi.fn();
   const onSendKey = vi.fn();
-  const container = mount(
+  const element = (
+    more: Partial<ComponentProps<typeof SplitChatPane>> = {}
+  ) => (
     <SplitChatPane
       socket={socket}
       session={makeSession("s1")}
@@ -94,9 +96,14 @@ function renderChat(
       onSendMessage={onSendMessage}
       onSendKey={onSendKey}
       {...overrides}
+      {...more}
     />
   );
-  return { container, emitServer, onSendMessage, onSendKey };
+  const container = mount(element());
+  const { root } = mountedRoots[mountedRoots.length - 1];
+  const rerender = (more: Partial<ComponentProps<typeof SplitChatPane>>) =>
+    act(() => root.render(element(more)));
+  return { container, emitServer, onSendMessage, onSendKey, rerender };
 }
 
 const line = (record: unknown) => JSON.stringify(record);
@@ -301,8 +308,7 @@ describe("SplitChatPane: ヘッダー行と回答待ちの質問の通知", () =
     expect(container.querySelector('[title="JSONL 購読中"]')).toBeNull();
   });
 
-  it("回答待ちの質問が変わるたびに、その中身 (無ければ null) でonActiveAuqChangeを呼ぶ", () => {
-    const at = Date.parse("2026-09-17T00:00:00Z");
+  it("サーバーが送る回答待ち (無ければ null) をそのまま onActiveAuqChange へ渡す", () => {
     const questions = [
       {
         question: "どちらにしますか？",
@@ -315,109 +321,69 @@ describe("SplitChatPane: ヘッダー行と回答待ちの質問の通知", () =
 
     emitServer("session:auq", {
       sessionId: "s1",
-      at,
-      questions,
+      auq: { id: "toolu_1", questions },
     });
+    expect(onActiveAuqChange).toHaveBeenLastCalledWith({
+      toolUseId: "toolu_1",
+      questions: [expect.objectContaining({ question: "どちらにしますか？" })],
+    });
+
+    // 別のセッションの値では変えない
+    emitServer("session:auq", { sessionId: "s2", auq: null });
     expect(onActiveAuqChange).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        questions: [
-          expect.objectContaining({ question: "どちらにしますか？" }),
-        ],
-      })
+      expect.objectContaining({ toolUseId: "toolu_1" })
     );
 
-    // 回答がJSONLに書かれると回答待ちが終わる
-    emitServer("session:jsonl-snapshot", {
-      sessionId: "s1",
-      lines: [
-        line({
-          type: "assistant",
-          uuid: "q1",
-          timestamp: new Date(at + 1000).toISOString(),
-          message: {
-            role: "assistant",
-            content: [
-              {
-                type: "tool_use",
-                id: "auq1",
-                name: "AskUserQuestion",
-                input: { questions },
-              },
-            ],
-          },
-        }),
-        line({
-          type: "user",
-          uuid: "q1r",
-          message: {
-            role: "user",
-            content: [
-              {
-                type: "tool_result",
-                tool_use_id: "auq1",
-                content: '"どちらにしますか？"="A"',
-              },
-            ],
-          },
-        }),
-      ],
-    });
+    // 終わりもサーバーが送る
+    emitServer("session:auq", { sessionId: "s1", auq: null });
     expect(onActiveAuqChange).toHaveBeenLastCalledWith(null);
   });
 
-  it("回答済みの質問が再購読で送り直されても、回答待ちとは伝えない (端末を開かない)", () => {
-    const at = Date.parse("2026-09-17T00:00:00Z");
-    const questions = [
-      { question: "どちらにしますか？", options: [{ label: "A" }] },
-    ];
-    const onActiveAuqChange = vi.fn();
-    const { emitServer } = renderChat({ onActiveAuqChange });
-    emitServer("session:jsonl-snapshot", {
-      sessionId: "s1",
-      lines: [
-        line({
-          type: "assistant",
-          uuid: "q1",
-          timestamp: new Date(at + 1000).toISOString(),
-          message: {
-            role: "assistant",
-            content: [
-              {
-                type: "tool_use",
-                id: "auq1",
-                name: "AskUserQuestion",
-                input: { questions },
-              },
-            ],
-          },
-        }),
-        line({
-          type: "user",
-          uuid: "q1r",
-          timestamp: new Date(at + 2000).toISOString(),
-          message: {
-            role: "user",
-            content: [
-              { type: "tool_result", tool_use_id: "auq1", content: "A" },
-            ],
-          },
-        }),
-      ],
+  it("回答待ちの間は入力欄の文を送らず、残したまま端末を開く", () => {
+    const onOpenTerminal = vi.fn();
+    const { container, emitServer, onSendMessage } = renderChat({
+      onOpenTerminal,
     });
-    emitServer("session:auq", { sessionId: "s1", at, questions });
-    expect(onActiveAuqChange).not.toHaveBeenCalledWith(
-      expect.objectContaining({ toolUseId: `hook:${at}` })
+    emitServer("session:auq", {
+      sessionId: "s1",
+      auq: {
+        id: "toolu_1",
+        questions: [{ question: "どちら?", options: [{ label: "A" }] }],
+      },
+    });
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="メッセージ"]'
+    ) as HTMLTextAreaElement;
+    typeInto(textarea, "続けて");
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="送信"]')
+        ?.click()
     );
+    expect(onSendMessage).not.toHaveBeenCalled();
+    expect(onOpenTerminal).toHaveBeenCalledTimes(1);
+    expect(textarea.value).toBe("続けて");
+
+    // 回答待ちが終われば送れる
+    emitServer("session:auq", { sessionId: "s1", auq: null });
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="送信"]')
+        ?.click()
+    );
+    expect(onSendMessage).toHaveBeenCalledWith("続けて");
   });
 
   it("回答待ちの質問があっても、選択肢のカードは出さない", () => {
     const { container, emitServer } = renderChat({ bridgeStatus: "AWAITING" });
     emitServer("session:auq", {
       sessionId: "s1",
-      at: Date.parse("2026-09-17T00:00:00Z"),
-      questions: [
-        { question: "どちらにしますか？", options: [{ label: "A" }] },
-      ],
+      auq: {
+        id: "toolu_1",
+        questions: [
+          { question: "どちらにしますか？", options: [{ label: "A" }] },
+        ],
+      },
     });
     expect(container.textContent).not.toContain("どちらにしますか？");
     expect(container.textContent).not.toContain("確認待ち");
@@ -732,6 +698,66 @@ describe("SplitChatPane: スラッシュコマンドの補完", () => {
   );
 });
 
+describe("SplitChatPane: 回答待ちの間の送信", () => {
+  const QUESTION = {
+    id: "toolu_1",
+    questions: [{ question: "どちら?", options: [{ label: "A" }] }],
+  };
+
+  it("組み込みコマンドを補完から選んでも送らず、入力欄を残して端末を開く", () => {
+    const onOpenTerminal = vi.fn();
+    const { container, emitServer, onSendMessage } = renderChat(
+      { onOpenTerminal },
+      [{ name: "/clear", source: "built-in" }]
+    );
+    emitServer("session:auq", { sessionId: "s1", auq: QUESTION });
+    const textarea = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="メッセージ"]'
+    ) as HTMLTextAreaElement;
+    typeInto(textarea, "/cl");
+    const item = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="chat-slash-menu"] button'
+      )
+    ).find(b => b.textContent?.includes("/clear"));
+    act(() => {
+      item?.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    });
+    expect(onSendMessage).not.toHaveBeenCalled();
+    expect(onOpenTerminal).toHaveBeenCalledTimes(1);
+    expect(textarea.value).toBe("/cl");
+  });
+
+  it("表示中でなくなったら (購読をやめたら) 回答待ちを捨てる", () => {
+    const onActiveAuqChange = vi.fn();
+    const { emitServer, rerender } = renderChat({ onActiveAuqChange });
+    emitServer("session:auq", { sessionId: "s1", auq: QUESTION });
+    expect(onActiveAuqChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ toolUseId: "toolu_1" })
+    );
+    rerender({ isActive: false });
+    expect(onActiveAuqChange).toHaveBeenLastCalledWith(null);
+  });
+
+  it("表示中でない間に届いた質問は持たず、表示し直したらサーバーの今の値だけを映す", () => {
+    const onActiveAuqChange = vi.fn();
+    const { emitServer, rerender } = renderChat({ onActiveAuqChange });
+    rerender({ isActive: false });
+    // 購読をやめる前に届いた質問 (その後、別の画面で答えられた)
+    emitServer("session:auq", { sessionId: "s1", auq: QUESTION });
+    expect(onActiveAuqChange).not.toHaveBeenCalledWith(
+      expect.objectContaining({ toolUseId: "toolu_1" })
+    );
+    rerender({ isActive: true });
+    expect(onActiveAuqChange).toHaveBeenLastCalledWith(null);
+    // 購読し直してサーバーが送る今の値
+    emitServer("session:auq", { sessionId: "s1", auq: null });
+    expect(onActiveAuqChange).not.toHaveBeenCalledWith(
+      expect.objectContaining({ toolUseId: "toolu_1" })
+    );
+  });
+});
+
 describe("SplitChatPane: 作業中の表示", () => {
   const indicator = (container: HTMLElement) =>
     container.querySelector('[data-testid="chat-working-indicator"]');
@@ -853,13 +879,15 @@ describe("SplitChatPane: 作業中の表示", () => {
     const { container, emitServer } = renderChat({ bridgeStatus: "THINK" });
     emitServer("session:auq", {
       sessionId: "s1",
-      at: Date.parse("2026-09-17T00:00:00Z"),
-      questions: [
-        {
-          question: "どちらにしますか？",
-          options: [{ label: "A" }, { label: "B" }],
-        },
-      ],
+      auq: {
+        id: "toolu_1",
+        questions: [
+          {
+            question: "どちらにしますか？",
+            options: [{ label: "A" }, { label: "B" }],
+          },
+        ],
+      },
     });
     expect(indicator(container)).toBeNull();
   });

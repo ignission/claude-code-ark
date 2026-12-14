@@ -17,6 +17,8 @@ export const chat = {
     clipboardNoImage: "クリップボードに画像がありません",
     clipboardReadFailed: "クリップボードを読み取れませんでした",
     scrollToLatest: "最新まで一気にスクロール",
+    answerQuestionInTerminal:
+      "Claudeが質問しています。端末で答えてください (入力欄の文は送らずに残しました)",
   },
   messages: {
     claudeWorking: "Claudeが作業しています",

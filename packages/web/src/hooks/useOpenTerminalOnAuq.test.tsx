@@ -22,7 +22,7 @@ function mountHook(isActive: boolean) {
   mounted = { root, container };
   return {
     openTerminal,
-    notify: (auq: ActiveAuq | null) => notify(auq),
+    notify: (auq: ActiveAuq | null) => act(() => notify(auq)),
     setActive: (active: boolean) =>
       act(() => root.render(<Probe active={active} />)),
   };
@@ -68,12 +68,19 @@ describe("useOpenTerminalOnAuq", () => {
     expect(openTerminal).toHaveBeenCalledTimes(2);
   });
 
-  it("表示中でなければ開かず、表示し直して同じ質問が届いたら開く", () => {
+  it("表示中でなければ開かず、表示されたときにまだ回答待ちなら開く", () => {
     const { openTerminal, notify, setActive } = mountHook(false);
     notify(auq(1));
     expect(openTerminal).not.toHaveBeenCalled();
     setActive(true);
-    notify(auq(1));
     expect(openTerminal).toHaveBeenCalledTimes(1);
+  });
+
+  it("表示されるまでに回答待ちが終わっていれば開かない", () => {
+    const { openTerminal, notify, setActive } = mountHook(false);
+    notify(auq(1));
+    notify(null);
+    setActive(true);
+    expect(openTerminal).not.toHaveBeenCalled();
   });
 });

@@ -33,6 +33,7 @@ import {
   AUQ_EVENT_PATH,
   AUQ_TOKEN_HEADER,
   auqHookBridge,
+  parseAuqHookEvent,
 } from "./lib/auq-hook-bridge.js";
 import { authManager } from "./lib/auth.js";
 import {
@@ -131,6 +132,8 @@ import {
   normalizeRequestedFilePath,
 } from "./lib/session-file-download.js";
 import {
+  findSessionIdByCwd,
+  type HookSessionLookup,
   parseSessionHookPayload,
   resolveHookSessionId,
   SESSION_HOOK_PATH,
@@ -549,6 +552,13 @@ export async function startServer(
     );
   }
 
+  // hook のイベントを Ark のセッションに結びつける (resolveHookSessionId)
+  const hookSessionLookup: HookSessionLookup = {
+    hasSession: id => sessionOrchestrator.getSessionWorktreePath(id) !== null,
+    sessionIdByWorktree: cwd =>
+      findSessionIdByCwd(cwd, tmuxManager.getAllSessions()),
+  };
+
   // ===== セッションの状態の hook 受け口 (session-hook-status.ts) =====
   // 全体の JSON parser (10kb) より前に置く。Stop の last_assistant_message や
   // PreToolUse の tool_input (Write の本文) は 10kb を超えることがあり、超えると
@@ -572,18 +582,59 @@ export async function startServer(
       const sessionId = resolveHookSessionId(
         req.query[SESSION_HOOK_QUERY],
         event.cwd,
-        {
-          hasSession: id =>
-            sessionOrchestrator.getSessionWorktreePath(id) !== null,
-          sessionIdByWorktree: cwd =>
-            sessionOrchestrator.getSessionByWorktree(cwd)?.id ?? null,
-        }
+        hookSessionLookup
       );
       // Ark 管理外の claude (手で起動したもの等) からの hook は無視する
-      if (sessionId) sessionHookStatusStore.apply(sessionId, event);
+      if (sessionId) {
+        sessionHookStatusStore.apply(sessionId, event);
+        // AskUserQuestion の回答待ちも同じ hook で受ける (auq-hook-bridge.ts)
+        const auqEvent = parseAuqHookEvent(req.body);
+        if (auqEvent) auqHookBridge.applyHookEvent(sessionId, auqEvent);
+      }
       res.status(204).end();
     }
   );
+
+  // ===== AskUserQuestion の旧い受け口 (auq-hook-bridge.ts) =====
+  // この変更より前に起動した claude の、専用の PreToolUse hook が POST してくる。
+  // 状態の受け口と同じく、10kb の JSON parser より前に置く (選択肢の説明やプレビューで超える)
+  app.post(
+    AUQ_EVENT_PATH,
+    (req, res, next) => {
+      if (!auqHookBridge.verifyToken(req.headers[AUQ_TOKEN_HEADER])) {
+        console.warn("[AuqHook] 403: rejected a hook with a mismatched token");
+        res.status(403).json({ error: "forbidden" });
+        return;
+      }
+      next();
+    },
+    express.json({ limit: "2mb" }),
+    (req, res) => {
+      const event = parseAuqHookEvent(req.body, "PreToolUse");
+      const cwd = (req.body as { cwd?: unknown } | null)?.cwd;
+      if (event?.toolName !== "AskUserQuestion") {
+        res.status(400).json({ error: "bad request" });
+        return;
+      }
+      const sessionId = resolveHookSessionId(
+        req.query[SESSION_HOOK_QUERY],
+        typeof cwd === "string" ? cwd : null,
+        hookSessionLookup
+      );
+      if (sessionId) auqHookBridge.applyHookEvent(sessionId, event);
+      else
+        console.log(`[AuqHook] Ignored a hook from an unmanaged cwd: ${cwd}`);
+      res.status(204).end();
+    }
+  );
+
+  // 回答待ちが変わったら、そのセッションの会話ビューを開いている socket へ送る
+  auqHookBridge.onChange((sessionId, pending) => {
+    io.to(sessionRoom(sessionId)).emit("session:auq", {
+      sessionId,
+      auq: pending ? { id: pending.id, questions: pending.questions } : null,
+    });
+  });
 
   // JSON body parser（Settings API用）
   app.use(express.json({ limit: "10kb" }));
@@ -596,59 +647,6 @@ export async function startServer(
     } else {
       next();
     }
-  });
-
-  // ===== AskUserQuestion hook 受け口 =====
-  // セッション内 claude の PreToolUse hook (auq-hook-bridge が --settings で
-  // 注入) から、回答待ち質問の構造化データが POST される。
-  // 対話版 claude は AUQ の tool_use を回答確定までJSONLに書かないため、
-  // 「質問が表示された」のリアルタイム検出はこの hook が唯一の情報源。
-  app.post(AUQ_EVENT_PATH, (req, res) => {
-    if (!auqHookBridge.verifyToken(req.headers[AUQ_TOKEN_HEADER])) {
-      // 旧 token を保持したままの常駐 claude などからの hook。
-      // token は DB 永続化しているので通常は起きないが、調査の手がかりに残す
-      console.warn("[AuqHook] 403: rejected a hook with a mismatched token");
-      res.status(403).json({ error: "forbidden" });
-      return;
-    }
-    const body = req.body as {
-      cwd?: unknown;
-      tool_name?: unknown;
-      tool_input?: { questions?: unknown };
-    };
-    if (
-      body?.tool_name !== "AskUserQuestion" ||
-      typeof body.cwd !== "string" ||
-      !body.tool_input ||
-      typeof body.tool_input !== "object"
-    ) {
-      console.warn(
-        `[AuqHook] 400: unexpected payload (tool=${String(body?.tool_name)})`
-      );
-      res.status(400).json({ error: "bad request" });
-      return;
-    }
-    const session = sessionOrchestrator.getSessionByWorktree(body.cwd);
-    if (!session) {
-      // Ark 管理外の claude (ユーザーが手動起動した等) からの hook は無視
-      console.log(
-        `[AuqHook] Ignored a hook from an unmanaged cwd: ${body.cwd}`
-      );
-      res.status(204).end();
-      return;
-    }
-    const entry = auqHookBridge.setPending(
-      session.id,
-      body.tool_input.questions
-    );
-    // 当該セッションの会話ビューを開いている socket だけへ送る (端末を開く合図)
-    io.to(sessionRoom(session.id)).emit("session:auq", {
-      sessionId: session.id,
-      at: entry.at,
-      questions: entry.questions,
-    });
-    console.log(`[AuqHook] Sent session:auq: ${session.id} (${body.cwd})`);
-    res.status(204).end();
   });
 
   // 撤去した Jev 判定の設定 (OpenRouter の鍵を含む) を消す
@@ -2416,17 +2414,15 @@ export async function startServer(
         return;
       }
 
-      // 回答待ちの AskUserQuestion があれば再送する (リロード/再接続対応)。
-      // 既に回答済みかどうかはクライアントが JSONL の解決イベント timestamp
-      // と at を比較して判定する
+      // いまの回答待ちを送る (リロード・再接続・セッションの切り替え)。無ければ null を送り、
+      // クライアントに残った古い質問を消す
       const pendingAuq = auqHookBridge.getPending(sessionId);
-      if (pendingAuq) {
-        socket.emit("session:auq", {
-          sessionId,
-          at: pendingAuq.at,
-          questions: pendingAuq.questions,
-        });
-      }
+      socket.emit("session:auq", {
+        sessionId,
+        auq: pendingAuq
+          ? { id: pendingAuq.id, questions: pendingAuq.questions }
+          : null,
+      });
     });
 
     socket.on("session:jsonl-unsubscribe", (sessionId: unknown) => {
