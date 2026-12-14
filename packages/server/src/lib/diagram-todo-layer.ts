@@ -116,11 +116,29 @@ export const TODO_LAYER = `<script id="${DIAGRAM_TODO_LAYER_MARKER}">
   // The diagram's own script may replace or add TODO elements after we decorated them.
   // Our own changes are not seen: render() stops observing while it edits the DOM
   // (disconnect also drops the records already queued)
+  // Only changes to marked elements count. Other layers (TODO, next actions, sketch)
+  // also edit the DOM; reacting to them would make two layers redraw each other forever,
+  // replacing the buttons so often that a press never lands on the same element
+  function touchesMarks(records){
+    for(var i=0;i<records.length;i++){
+      var r=records[i];
+      if(r.type==="attributes")return true;
+      var lists=[r.addedNodes,r.removedNodes];
+      for(var l=0;l<2;l++){
+        for(var j=0;j<lists[l].length;j++){
+          var n=lists[l][j];
+          if(n.nodeType!==1)continue;
+          if(n.matches("[data-ark-todo]")||n.querySelector("[data-ark-todo]"))return true;
+        }
+      }
+    }
+    return false;
+  }
   function observe(){
     if(!observer){
       if(typeof MutationObserver!=="function")return;
-      observer=new MutationObserver(function(){
-        if(scheduled)return;
+      observer=new MutationObserver(function(records){
+        if(scheduled||!touchesMarks(records))return;
         scheduled=true;
         setTimeout(function(){scheduled=false;render();},0);
       });
