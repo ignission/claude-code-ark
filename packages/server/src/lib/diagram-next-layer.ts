@@ -13,7 +13,9 @@ export const DIAGRAM_NEXT_LAYER_MARKER = "ark-diagram-next-layer";
  *
  * - ボタンは要素の中に足す shadow DOM に描く (図の CSS と混ざらない。図を画像にする層の
  *   写しにも入らない)。作りは TODO の層 (diagram-todo-layer.ts) と同じ
- * - `data-ark-next` を付けた要素が無ければ何もしない (入力欄の上にはいつも出ている)
+ * - `data-ark-next` を付けた要素が無ければ何もしない (入力欄の上にはいつも出ている)。
+ *   SVG の要素には足さない (中に足した HTML は描かれない)
+ * - 図のスクリプトが目印の要素を差し替えたり足したりしたら、覚えている選択肢で付け直す
  *
  * port の扱いはリンク層 (diagram-link-layer.ts) と同じ。
  */
@@ -55,11 +57,33 @@ export const NEXT_LAYER = `<script id="${DIAGRAM_NEXT_LAYER_MARKER}">
     }
     return wrap;
   }
+  var observer=null;
+  var scheduled=false;
+  // The diagram's own script may replace or add the marked element. Our own changes are
+  // not seen: render() stops observing while it edits the DOM (as in the TODO layer)
+  function observe(){
+    if(!observer){
+      if(typeof MutationObserver!=="function")return;
+      observer=new MutationObserver(function(){
+        if(scheduled)return;
+        scheduled=true;
+        setTimeout(function(){scheduled=false;render();},0);
+      });
+    }
+    observer.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:["data-ark-next"]});
+  }
   function render(){
+    if(observer)observer.disconnect();
+    draw();
+    if(state&&state.items.length>0)observe();
+  }
+  function draw(){
     clear();
     if(!state||state.items.length===0)return;
     var targets=document.querySelectorAll("[data-ark-next]");
     for(var i=0;i<targets.length;i++){
+      // An HTML child of an SVG element is not rendered: put the mark on an HTML element
+      if(targets[i].namespaceURI==="http://www.w3.org/2000/svg")continue;
       var host=document.createElement("div");
       host.setAttribute(BAR_ATTR,"");
       host.setAttribute("style","all:initial;display:block;color:inherit;");

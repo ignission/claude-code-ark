@@ -97,6 +97,17 @@ describe("ボードの次の一手", () => {
     expect(document.querySelector("[data-ark-next-bar]")).toBeNull();
   });
 
+  it("図のスクリプトが目印の要素を差し替えたら、ボタンを付け直す", async () => {
+    document.body.innerHTML = "<section><div data-ark-next></div></section>";
+    sendState("t1", [{ label: "a", reason: null }]);
+    const section = document.querySelector("section") as HTMLElement;
+    section.innerHTML = "<div data-ark-next></div>";
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(
+      buttons(section.querySelector("[data-ark-next]") as Element)
+    ).toHaveLength(1);
+  });
+
   it("形の合わない状態は無視する", () => {
     document.body.innerHTML = "<div data-ark-next></div>";
     sendState("t1", [{ label: 1 }]);
