@@ -1512,7 +1512,9 @@ export function SplitChatPane({
   const [activeAuq, setActiveAuq] = useState<ActiveAuq | null>(null);
 
   useEffect(() => {
-    if (!socket) return;
+    // 表示中でない間は受けない。購読をやめる直前に届いた質問を持つと、表示し直した
+    // ときに (その間に答えられていても) サーバーの今の値より先に端末を開いてしまう
+    if (!socket || !isActive) return;
     const handler = (data: {
       sessionId: string;
       auq: { id: string; questions: unknown } | null;
@@ -1529,7 +1531,7 @@ export function SplitChatPane({
     return () => {
       socket.off("session:auq", handler);
     };
-  }, [socket, session.id]);
+  }, [socket, session.id, isActive]);
 
   // 購読していない間 (表示中でないペイン) は session:auq が届かず、持っている値は古くなる。
   // セッションを替えたときと表示が切り替わったときに捨て、購読し直してサーバーが送る値を待つ

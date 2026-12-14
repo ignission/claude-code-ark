@@ -738,6 +738,24 @@ describe("SplitChatPane: 回答待ちの間の送信", () => {
     rerender({ isActive: false });
     expect(onActiveAuqChange).toHaveBeenLastCalledWith(null);
   });
+
+  it("表示中でない間に届いた質問は持たず、表示し直したらサーバーの今の値だけを映す", () => {
+    const onActiveAuqChange = vi.fn();
+    const { emitServer, rerender } = renderChat({ onActiveAuqChange });
+    rerender({ isActive: false });
+    // 購読をやめる前に届いた質問 (その後、別の画面で答えられた)
+    emitServer("session:auq", { sessionId: "s1", auq: QUESTION });
+    expect(onActiveAuqChange).not.toHaveBeenCalledWith(
+      expect.objectContaining({ toolUseId: "toolu_1" })
+    );
+    rerender({ isActive: true });
+    expect(onActiveAuqChange).toHaveBeenLastCalledWith(null);
+    // 購読し直してサーバーが送る今の値
+    emitServer("session:auq", { sessionId: "s1", auq: null });
+    expect(onActiveAuqChange).not.toHaveBeenCalledWith(
+      expect.objectContaining({ toolUseId: "toolu_1" })
+    );
+  });
 });
 
 describe("SplitChatPane: 作業中の表示", () => {
