@@ -12,6 +12,9 @@
  * 図に `data-ark-todo` で描かれた分岐TODOには、図の中の層がボタンを付ける。何を押せるかは
  * board-todo.ts で決めて port で送り、押された操作は TODO ペインと同じ操作で行う。
  * 操作の id は図の中から来るので、この worktree のTODOでなければ何もしない。
+ *
+ * 図の `data-ark-next` には、入力欄の上にいま出ている次の一手を層が並べる。中身と押したときの
+ * 送り方は入力欄 (SplitChatPane.tsx) が board-next-actions-store.ts に置いたもの。
  */
 import type {
   ClientToServerEvents,
@@ -27,6 +30,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import type { Socket } from "socket.io-client";
 import { toast } from "sonner";
@@ -46,6 +50,13 @@ import {
   pngDataUrlToBlob,
   readDiagramCopyMessage,
 } from "@/lib/board-copy-image";
+import {
+  boardNextActionsMessage,
+  getBoardNextActions,
+  isBoardNextPickMessage,
+  readBoardNextPick,
+  subscribeBoardNextActions,
+} from "@/lib/board-next-actions-store";
 import {
   buildSketchDraft,
   EMPTY_SKETCH,
@@ -537,6 +548,22 @@ export function DiagramPane({
     if (boardTodos) sendTodoState();
   }, [boardTodos, sendTodoState]);
 
+  // 入力欄にいま出ている次の一手。変わったら図の層へ送り直す
+  const nextActions = useSyncExternalStore(
+    subscribeBoardNextActions,
+    () => getBoardNextActions(sessionId),
+    // サーバー描画 (テスト) では入力欄が無いので、次の一手も無い
+    () => null
+  );
+  const sendNextActions = useCallback(() => {
+    portRef.current?.postMessage(
+      boardNextActionsMessage(getBoardNextActions(targetRef.current.sessionId))
+    );
+  }, []);
+  useEffect(() => {
+    portRef.current?.postMessage(boardNextActionsMessage(nextActions));
+  }, [nextActions]);
+
   const handleBoardTodoAction = useCallback((id: string, action: string) => {
     const todos = boardTodosRef.current;
     if (!todos) return;
@@ -804,6 +831,12 @@ export function DiagramPane({
         ) {
           return;
         }
+        if (isBoardNextPickMessage(event.data)) {
+          const current = getBoardNextActions(targetRef.current.sessionId);
+          const action = readBoardNextPick(event.data, current);
+          if (action) current?.pick(action);
+          return;
+        }
         const todoAction = readBoardTodoActionMessage(event.data);
         if (todoAction) {
           handleBoardTodoAction(todoAction.id, todoAction.action);
@@ -900,6 +933,7 @@ export function DiagramPane({
       // 図に描かれたTODOの状態。新しい port には、前に送ったものも送り直す
       sentTodoStateRef.current = null;
       sendTodoState();
+      sendNextActions();
       // 同じ図の読み直しなら、見ていた場所へ戻す
       if (scrollPositionRef.current) {
         channel.port1.postMessage({
@@ -908,7 +942,7 @@ export function DiagramPane({
         });
       }
     },
-    [html, settleCopy, handleBoardTodoAction, sendTodoState]
+    [html, settleCopy, handleBoardTodoAction, sendTodoState, sendNextActions]
   );
 
   // await を挟まずにクリップボードへ書き始める (Safari はクリックから切れると拒む)

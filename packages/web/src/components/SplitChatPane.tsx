@@ -87,6 +87,7 @@ import { useRepoMentions } from "@/hooks/useRepoMentions";
 import { useSessionJsonl } from "@/hooks/useSessionJsonl";
 import { useSlashCommands } from "@/hooks/useSlashCommands";
 import { type ActiveAuq, parseAuqInput } from "@/lib/ask-user-question-state";
+import { setBoardNextActions } from "@/lib/board-next-actions-store";
 import { subscribeChatDraft, takeChatDraft } from "@/lib/chat-draft-store";
 import {
   buildChatQuickActionMessage,
@@ -2232,6 +2233,24 @@ export function SplitChatPane({
     bridgeStatus !== "TOOL" &&
     bridgeStatus !== "THINK" &&
     bridgeStatus !== "AWAITING";
+  // 入力欄に出している次の一手を、ボードの図にも出す (図で押せば、ここで押したのと同じ)
+  const pickNextActionRef = useRef(pickNextAction);
+  pickNextActionRef.current = pickNextAction;
+  const shownNextActions = showNextActions ? nextActions : null;
+  useEffect(() => {
+    if (!shownNextActions) {
+      setBoardNextActions(session.id, null);
+      return;
+    }
+    const { toolUseId, actions } = shownNextActions;
+    setBoardNextActions(session.id, {
+      toolUseId,
+      actions,
+      pick: action => pickNextActionRef.current(toolUseId, action),
+    });
+    return () => setBoardNextActions(session.id, null);
+  }, [session.id, shownNextActions]);
+
   const nextActionsBar =
     showNextActions && nextActions ? (
       <NextActionsBar
