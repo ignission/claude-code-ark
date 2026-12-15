@@ -83,5 +83,7 @@ describe("BOARD_SESSION_CONTEXT の会話の地図", () => {
     expect(BOARD_SESSION_CONTEXT).toContain("data-ark-next");
     expect(BOARD_SESSION_CONTEXT).toContain("data-ark-todo");
     expect(BOARD_SESSION_CONTEXT).toContain("prefers-color-scheme");
+    // 最初のターンや質問に答えただけのターンでも描かせる (描かないと地図の表示にならない)
+    expect(BOARD_SESSION_CONTEXT).toContain("from the first turn on");
   });
 });
