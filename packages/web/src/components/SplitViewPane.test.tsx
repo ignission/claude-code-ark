@@ -17,6 +17,7 @@ interface ObservedChatProps {
   awaitingText?: string;
   liveTail?: string;
   onOpenTerminal?: () => void;
+  hideLog?: boolean;
 }
 
 /** SplitViewPane が読みも書きもしない保存キー (値が残っていても無視する) */
@@ -40,7 +41,10 @@ vi.mock("./SplitChatPane", () => ({
     testDoubles.splitChatPane(props);
     // 帯 (端末を開くボタン) と入力欄だけを持つ代役
     return (
-      <div data-testid={`chat-${props.session.id}`}>
+      <div
+        data-testid={`chat-${props.session.id}`}
+        data-hide-log={props.hideLog ? "" : undefined}
+      >
         <button
           type="button"
           aria-label="端末を開く"
@@ -1656,12 +1660,15 @@ describe("PC 会話の地図", () => {
     ).not.toBeNull();
   });
 
-  it("地図があれば会話の上に出し、上部バーの「地図」で隠しても会話は残す", () => {
+  it("地図があれば履歴の代わりに出し、上部バーの「地図」で隠すと履歴に戻す", () => {
     testDoubles.conversationMap = true;
     const session = makeSession("map-on");
     const container = mount(paneSection(session, true));
     const map = container.querySelector('[data-testid="conversation-map"]');
     expect(map?.querySelector('[data-testid="diagram-pane"]')).not.toBeNull();
+    // 地図を出している間は、会話の履歴を隠して入力欄まわりだけにする
+    const chat = () => container.querySelector('[data-testid="chat-map-on"]');
+    expect(chat()?.hasAttribute("data-hide-log")).toBe(true);
     const toggle = container.querySelector<HTMLButtonElement>(
       'button[aria-label="地図"]'
     );
@@ -1671,8 +1678,7 @@ describe("PC 会話の地図", () => {
       container.querySelector('[data-testid="conversation-map"]')
     ).toBeNull();
     expect(toggle?.getAttribute("aria-pressed")).toBe("false");
-    expect(
-      container.querySelector('[data-testid="chat-map-on"]')
-    ).not.toBeNull();
+    expect(chat()).not.toBeNull();
+    expect(chat()?.hasAttribute("data-hide-log")).toBe(false);
   });
 });

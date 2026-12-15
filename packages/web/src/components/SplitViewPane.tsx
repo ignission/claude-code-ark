@@ -2,9 +2,9 @@
  * SplitViewPane - PC用セッションビュー (上部バー + 会話 + 右の作業エリア + 端末の窓)
  *
  * 左のパネルは会話 (SplitChatPane) を出す。いまの会話の地図 (Claude が毎ターン描き直す
- * `conversation-map.diagram.html`) があれば、会話の上に地図を出し、チャットはその下に縮める。
- * 会話の現在地を、チャットをスクロールせずに地図で見るため。チャットは消さずに残す
- * (入力欄、端末の帯、質問のカード、作業中の表示はチャットの側にある)。地図かどうかの決まりは
+ * `conversation-map.diagram.html`) があれば、会話の履歴を隠して地図を出し、その下に入力欄まわり
+ * (質問のカード、作業中の表示、端末の帯、入力欄) だけを置く。会話の現在地を地図で見て、
+ * 全文が要るときは端末で読む。地図かどうかの決まりは
  * useConversationMap.ts、上部バーの「地図」で隠せる。モバイルは会話と図の切り替えがあるので
  * 出さない。
  * 端末 (ttyd) は左のパネルの中には置かず、
@@ -762,7 +762,7 @@ export function SplitViewPane(props: SplitViewPaneProps) {
           {showConversationMap && (
             <div
               data-testid="conversation-map"
-              className="flex h-[58%] min-h-40 shrink-0 flex-col border-b border-border"
+              className="flex min-h-40 flex-1 flex-col border-b border-border"
             >
               <DiagramPane
                 embedded
@@ -778,9 +778,17 @@ export function SplitViewPane(props: SplitViewPaneProps) {
             </div>
           )}
           {/* 会話: JSONL tail のチャットビュー。入力欄 / 端末の帯 / AUQ カード /
-              slash 補完 / ファイルアップロード / busy・AWAITING 表示を内包する */}
-          <div className="min-h-0 flex-1 overflow-hidden">
+              slash 補完 / ファイルアップロード / busy・AWAITING 表示を内包する。
+              地図を出している間は履歴を隠し、入力欄まわりだけを地図の下に置く */}
+          <div
+            className={
+              showConversationMap
+                ? "flex max-h-[70%] min-h-0 shrink-0 flex-col overflow-hidden"
+                : "min-h-0 flex-1 overflow-hidden"
+            }
+          >
             <SplitChatPane
+              hideLog={showConversationMap}
               onEventsChange={handleChatEvents}
               socket={props.socket}
               session={props.session}

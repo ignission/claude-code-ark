@@ -188,6 +188,11 @@ interface SplitChatPaneProps {
    * 届いているか (届く前の空の列と、本当に空の会話を区別する)。安定した関数を渡すこと
    */
   onEventsChange?: (events: JsonlParsedEvent[], hasSnapshot: boolean) => void;
+  /**
+   * 会話の履歴を出さず、入力欄まわり (質問のカード、作業中の表示、端末の帯、入力欄) だけにする。
+   * PCで会話の地図を出している間に使う。全文は端末で読む。購読とスクロールの状態はそのまま持つ
+   */
+  hideLog?: boolean;
   /** 外のバー (モバイル下部バーの1タップ操作) から添付を呼ぶための取っ手 */
   ref?: Ref<SplitChatPaneHandle>;
 }
@@ -1355,6 +1360,7 @@ export function SplitChatPane({
   composerAccessory,
   onActiveAuqChange,
   onEventsChange,
+  hideLog = false,
   ref,
 }: SplitChatPaneProps) {
   const [inputValue, setInputValue] = useState("");
@@ -2260,11 +2266,20 @@ export function SplitChatPane({
     ) : null;
 
   return (
-    <div className="relative flex h-full flex-col">
-      {/* JSONL イベントリスト (上段、flex-1)。
+    <div
+      className={
+        hideLog
+          ? "relative flex min-h-0 flex-col"
+          : "relative flex h-full flex-col"
+      }
+    >
+      {/* JSONL イベントリスト (上段、flex-1)。hideLog の間は隠すだけで、ref と購読は残す。
           relative ラッパーで囲み「下へジャンプ」ボタンをスクロール領域に
           重ねて配置する。スクロール領域自体は absolute inset-0 で内側を埋める。 */}
-      <div className="relative min-h-0 flex-1">
+      <div
+        data-testid="chat-log"
+        className={hideLog ? "hidden" : "relative min-h-0 flex-1"}
+      >
         {/* biome-ignore lint/a11y/noStaticElementInteractions: クリックで入力欄にフォーカスを移すだけの補助操作。会話ログ自体は非対話要素のまま */}
         {/* biome-ignore lint/a11y/useKeyWithClickEvents: キーボード利用者は Tab で入力欄 (textarea) に直接到達できるため、キーハンドラは不要 */}
         <div
@@ -2292,7 +2307,7 @@ export function SplitChatPane({
                 }
               />
             </RepoMentionContext>
-            {workingLabel && (
+            {!hideLog && workingLabel && (
               <WorkingIndicator label={workingLabel} announce={!isMobile} />
             )}
           </div>
@@ -2346,7 +2361,13 @@ export function SplitChatPane({
       ) : (
         <>
           {dockedCard && (
-            <div className="flex max-h-[45%] shrink-0 flex-col px-4 pt-2 pb-3">
+            <div
+              className={
+                hideLog
+                  ? "flex min-h-0 flex-col px-4 pt-2 pb-3"
+                  : "flex max-h-[45%] shrink-0 flex-col px-4 pt-2 pb-3"
+              }
+            >
               <div className="mx-auto flex min-h-0 w-full max-w-[760px] flex-col">
                 {dockedCard}
               </div>
@@ -2354,6 +2375,9 @@ export function SplitChatPane({
           )}
           <div className="shrink-0 px-4 pt-2 pb-3.5">
             <div className="mx-auto flex w-full max-w-[792px] flex-col gap-2">
+              {hideLog && workingLabel && (
+                <WorkingIndicator label={workingLabel} announce />
+              )}
               {nextActionsBar}
               {onOpenTerminal && (
                 <TerminalStrip liveTail={liveTail} onOpen={onOpenTerminal} />

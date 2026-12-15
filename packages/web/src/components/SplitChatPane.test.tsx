@@ -805,6 +805,21 @@ describe("SplitChatPane: 作業中の表示", () => {
     );
   });
 
+  it("履歴を隠している間 (地図を出している間) も、入力欄の上に1つだけ出す", () => {
+    const { container } = renderChat({ bridgeStatus: "TOOL", hideLog: true });
+    expect(
+      container.querySelector('[data-testid="chat-log"]')?.className
+    ).toContain("hidden");
+    const all = container.querySelectorAll(
+      '[data-testid="chat-working-indicator"]'
+    );
+    expect(all).toHaveLength(1);
+    expect(all[0]?.textContent).toContain("作業しています");
+    expect(
+      container.querySelector('textarea[aria-label="メッセージ"]')
+    ).not.toBeNull();
+  });
+
   it("入力待ち・待機・停止・問題・状態未着では出さない", () => {
     for (const bridgeStatus of [
       "IDLE",
