@@ -538,7 +538,8 @@ export function DiagramPane({
   const sendTodoState = useCallback(() => {
     const port = portRef.current;
     const todos = boardTodosRef.current;
-    if (!port || !todos) return;
+    // 読めるまでの空の一覧を送ると、層が図のTODOの行を「消えた」として隠す
+    if (!port || !todos?.loaded) return;
     const message = boardTodoMessage(todos, targetRef.current.worktreePath);
     const json = JSON.stringify(message);
     if (json === sentTodoStateRef.current) return;

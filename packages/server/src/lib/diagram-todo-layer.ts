@@ -66,8 +66,13 @@ export const TODO_LAYER = `<script id="${DIAGRAM_TODO_LAYER_MARKER}">
       if(!CHECK_ACTIONS[spec.action])continue;
       var el=press(document.createElement("button"),item,spec);
       var on=spec.action==="undone";
-      el.textContent=on?"\u2713":"";
-      el.setAttribute("style",BASE+"display:inline-flex;align-items:center;justify-content:center;box-sizing:border-box;width:16px;height:16px;margin:0 6px 0 0;vertical-align:-2px;border-radius:50%;font:700 11px/1 system-ui,sans-serif;"+(on?"background:#1a7f37;color:#fff;border:1.5px solid #1a7f37;":"background:#fff;color:transparent;border:1.5px solid #8c959f;"));
+      // The circle is 16px, but the button around it is 30px to be pressable by a finger.
+      // Negative margins keep the row's layout as if only the circle were there
+      el.setAttribute("style",BASE+"display:inline-block;box-sizing:border-box;padding:7px;margin:-7px -1px -7px -7px;vertical-align:-2px;");
+      var dot=document.createElement("span");
+      dot.textContent=on?"\u2713":"";
+      dot.setAttribute("style","display:flex;align-items:center;justify-content:center;box-sizing:border-box;width:16px;height:16px;border-radius:50%;font:700 11px/1 system-ui,sans-serif;"+(on?"background:#1a7f37;color:#fff;border:1.5px solid #1a7f37;":"background:#fff;color:transparent;border:1.5px solid #8c959f;"));
+      el.appendChild(dot);
       return el;
     }
     return null;
@@ -82,10 +87,10 @@ export const TODO_LAYER = `<script id="${DIAGRAM_TODO_LAYER_MARKER}">
       var el=press(document.createElement("button"),item,spec);
       if(spec.action==="remove"){
         el.textContent="\u00d7";
-        el.setAttribute("style",BASE+"display:inline-block;padding:0 4px;margin-left:2px;color:#8c959f;font-size:15px;line-height:1;vertical-align:-1px;");
+        el.setAttribute("style",BASE+"display:inline-block;padding:7px 8px;margin:-7px -4px -7px 0;color:#8c959f;font-size:15px;line-height:1;vertical-align:-1px;");
       }else{
         el.textContent=spec.label;
-        el.setAttribute("style",BASE+"display:inline-block;padding:0 4px;color:"+(LINK_COLORS[spec.tone]||LINK_COLORS.plain)+";text-decoration:underline;text-underline-offset:2px;text-decoration-color:rgba(9,105,218,.35);white-space:nowrap;");
+        el.setAttribute("style",BASE+"display:inline-block;padding:6px 4px;margin:-6px 0;color:"+(LINK_COLORS[spec.tone]||LINK_COLORS.plain)+";text-decoration:underline;text-underline-offset:2px;text-decoration-color:rgba(9,105,218,.35);white-space:nowrap;");
       }
       wrap.appendChild(el);
     }

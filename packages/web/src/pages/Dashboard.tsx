@@ -1201,6 +1201,7 @@ export default function Dashboard() {
   // ボードの図に描かれたTODOへ付けるボタンの操作
   const boardTodos: BoardTodoContextValue = {
     todos: todos.todos,
+    loaded: todos.loaded,
     setDone: todos.setDone,
     remove: todos.remove,
     finishStarted: handleFinishStartedTodo,

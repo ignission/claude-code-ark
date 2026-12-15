@@ -9,6 +9,8 @@ import { createContext, useContext } from "react";
 
 export interface BoardTodoContextValue {
   todos: readonly Todo[];
+  /** 一覧を1度でも読めたか。読めるまでは図の層へ状態を送らない (空を0件と取り違えない) */
+  loaded: boolean;
   setDone: (id: string, done: boolean) => void;
   remove: (id: string) => void;
   /** 始めた先のセッションとworktreeを消して完了にする (確認は DiagramPane が出す) */

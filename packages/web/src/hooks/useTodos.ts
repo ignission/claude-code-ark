@@ -23,6 +23,9 @@ export function useTodos(
   onError?: (message: string) => void
 ) {
   const [todos, setTodos] = useState<Todo[]>([]);
+  // 一覧を1度でも読めたか。読めるまでの空の一覧を「0件」と取り違えないため
+  // (図の層は状態に無いTODOの行を隠すので、取り違えると図のTODOが全部消える)
+  const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
@@ -44,6 +47,7 @@ export function useTodos(
         if (cancelled || seq !== latestSeq) return;
         if (res.ok) {
           setTodos(res.todos);
+          setLoaded(true);
           setError(null);
         } else {
           setError(res.error);
@@ -97,5 +101,13 @@ export function useTodos(
     return counts;
   }, [todos]);
 
-  return { todos, error, setDone, remove, setStarted, openCountByWorktree };
+  return {
+    todos,
+    loaded,
+    error,
+    setDone,
+    remove,
+    setStarted,
+    openCountByWorktree,
+  };
 }
