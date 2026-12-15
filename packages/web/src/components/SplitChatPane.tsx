@@ -190,7 +190,8 @@ interface SplitChatPaneProps {
   onEventsChange?: (events: JsonlParsedEvent[], hasSnapshot: boolean) => void;
   /**
    * 会話の履歴を出さず、入力欄まわり (質問のカード、作業中の表示、端末の帯、入力欄) だけにする。
-   * PCで会話の地図を出している間に使う。全文は端末で読む。購読とスクロールの状態はそのまま持つ
+   * PCで会話の地図を出している間に使う。全文は端末で読む。購読とスクロールの状態はそのまま持つ。
+   * 次の一手は地図の中に出るので、入力欄の上には出さない (ボードへ渡すのは続ける)
    */
   hideLog?: boolean;
   /** 外のバー (モバイル下部バーの1タップ操作) から添付を呼ぶための取っ手 */
@@ -2257,8 +2258,9 @@ export function SplitChatPane({
     return () => setBoardNextActions(session.id, null);
   }, [session.id, shownNextActions]);
 
+  // 地図を出している間 (hideLog) は、次の一手を地図の data-ark-next だけに出し、入力欄の上には重ねない
   const nextActionsBar =
-    showNextActions && nextActions ? (
+    showNextActions && nextActions && !hideLog ? (
       <NextActionsBar
         actions={nextActions.actions}
         onPick={action => pickNextAction(nextActions.toolUseId, action)}
