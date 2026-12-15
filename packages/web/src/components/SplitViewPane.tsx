@@ -5,8 +5,8 @@
  * `conversation-map.diagram.html`) があれば、会話の履歴を隠して地図を出し、その下に入力欄まわり
  * (質問のカード、作業中の表示、端末の帯、入力欄) だけを置く。会話の現在地を地図で見て、
  * 全文が要るときは端末で読む。地図かどうかの決まりは
- * useConversationMap.ts、上部バーの「地図」で隠せる。モバイルは会話と図の切り替えがあるので
- * 出さない。
+ * useConversationMap.ts、上部バーの「地図」で隠せる。モバイルは MobileSessionView.tsx の
+ * 会話モードで同じ形にする。
  * 端末 (ttyd) は左のパネルの中には置かず、
  * セッションの画面全体に重ねる窓 (FloatingTerminal) の中に置く。
  * - 端末への入口は、会話の入力欄の上の帯 (画面末尾を覗く帯。SplitChatPane が描く)。
@@ -93,6 +93,7 @@ import { m } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import {
   CONVERSATION_MAP_REL_PATH,
+  conversationStartOf,
   useConversationMap,
 } from "../hooks/useConversationMap";
 import { useStableCallback } from "../hooks/useStableCallback";
@@ -478,12 +479,7 @@ export function SplitViewPane(props: SplitViewPaneProps) {
     null
   );
   const handleChatEvents = useCallback((events: JsonlParsedEvent[]) => {
-    let start: number | null = null;
-    for (const event of events) {
-      if (event.timestamp === undefined) continue;
-      if (start === null || event.timestamp < start) start = event.timestamp;
-    }
-    setConversationStartMs(start);
+    setConversationStartMs(conversationStartOf(events));
   }, []);
   const conversationMap = useConversationMap({
     socket: props.socket,

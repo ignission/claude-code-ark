@@ -33,6 +33,7 @@ const testDoubles = vi.hoisted(() => ({
 
 vi.mock("../hooks/useConversationMap", () => ({
   CONVERSATION_MAP_REL_PATH: ".claude/diagrams/conversation-map.diagram.html",
+  conversationStartOf: () => null,
   useConversationMap: () => testDoubles.conversationMap,
 }));
 

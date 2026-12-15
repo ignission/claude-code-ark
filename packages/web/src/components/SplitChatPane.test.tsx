@@ -869,6 +869,25 @@ describe("SplitChatPane: 作業中の表示", () => {
     ).not.toBeNull();
   });
 
+  it("モバイルで履歴を隠すと、履歴の場所に代わりの要素 (地図) を出す", () => {
+    const { container } = renderChat({
+      layout: "mobile",
+      hideLog: true,
+      logReplacement: <div data-testid="map-stub" />,
+    });
+    expect(
+      container.querySelector('[data-testid="chat-log"]')?.className
+    ).toContain("hidden");
+    expect(
+      container.querySelector(
+        '[data-testid="chat-log-replacement"] [data-testid="map-stub"]'
+      )
+    ).not.toBeNull();
+    expect(
+      container.querySelector('textarea[aria-label="メッセージ"]')
+    ).not.toBeNull();
+  });
+
   it("入力待ち・待機・停止・問題・状態未着では出さない", () => {
     for (const bridgeStatus of [
       "IDLE",

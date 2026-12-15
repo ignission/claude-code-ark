@@ -194,6 +194,11 @@ interface SplitChatPaneProps {
    * 次の一手は地図の中に出るので、入力欄の上には出さない (ボードへ渡すのは続ける)
    */
   hideLog?: boolean;
+  /**
+   * hideLog の間、履歴の場所に代わりに出す要素 (モバイルの会話の地図)。浮かぶ入力欄の下に
+   * 隠れないよう、下端にバーの高さぶんの余白を取る。PCは地図をこのペインの外に置くので渡さない
+   */
+  logReplacement?: ReactNode;
   /** 外のバー (モバイル下部バーの1タップ操作) から添付を呼ぶための取っ手 */
   ref?: Ref<SplitChatPaneHandle>;
 }
@@ -1362,6 +1367,7 @@ export function SplitChatPane({
   onActiveAuqChange,
   onEventsChange,
   hideLog = false,
+  logReplacement,
   ref,
 }: SplitChatPaneProps) {
   const [inputValue, setInputValue] = useState("");
@@ -2270,7 +2276,7 @@ export function SplitChatPane({
   return (
     <div
       className={
-        hideLog
+        hideLog && !isMobile
           ? "relative flex min-h-0 flex-col"
           : "relative flex h-full flex-col"
       }
@@ -2328,6 +2334,15 @@ export function SplitChatPane({
         )}
       </div>
 
+      {hideLog && isMobile && (
+        <div
+          data-testid="chat-log-replacement"
+          className="flex min-h-0 flex-1 flex-col"
+          style={bottomReserve ? { paddingBottom: bottomReserve } : undefined}
+        >
+          {logReplacement}
+        </div>
+      )}
       {isMobile ? (
         // カードとガラスバーを1つのスタックに積み、本文コンテナの下端から浮かせる。
         // ガラスはバーだけに使い、カードは不透明のまま上に置く

@@ -37,6 +37,8 @@ interface ObservedChatProps {
   onOpenTerminal?: () => void;
   onActiveAuqChange?: (auq: ActiveAuq | null) => void;
   onEventsChange?: (events: unknown[], hasSnapshot: boolean) => void;
+  hideLog?: boolean;
+  logReplacement?: ReactNode;
   ref?: Ref<SplitChatPaneHandle>;
 }
 
@@ -46,6 +48,14 @@ const testDoubles = vi.hoisted(() => ({
   viewerTabBarRender: vi.fn(),
   chatOpenFilePicker: vi.fn(),
   chatPasteImage: vi.fn(),
+  /** いまの会話の地図があるか (useConversationMap の返り値) */
+  conversationMap: false,
+}));
+
+vi.mock("../hooks/useConversationMap", () => ({
+  CONVERSATION_MAP_REL_PATH: ".claude/diagrams/conversation-map.diagram.html",
+  conversationStartOf: () => null,
+  useConversationMap: () => testDoubles.conversationMap,
 }));
 
 const toastDoubles = vi.hoisted(() => ({
@@ -68,7 +78,15 @@ vi.mock("./SplitChatPane", async () => {
         openFilePicker: testDoubles.chatOpenFilePicker,
         pasteImage: testDoubles.chatPasteImage,
       }));
-      return <div data-testid="chat-pane">{props.composerAccessory}</div>;
+      return (
+        <div
+          data-testid="chat-pane"
+          data-hide-log={props.hideLog ? "" : undefined}
+        >
+          {props.logReplacement}
+          {props.composerAccessory}
+        </div>
+      );
     },
   };
 });
@@ -426,6 +444,33 @@ describe("mobile session view mode", () => {
     expect(markup).toContain("lucide-workflow");
     expect(markup).not.toContain("lucide-square-terminal");
     expect(markup).not.toMatch(/lucide-message-circle|lucide-shapes\b/);
+  });
+});
+
+describe("MobileSessionView の会話の地図", () => {
+  afterEach(() => {
+    testDoubles.conversationMap = false;
+  });
+
+  it("地図が無ければ、会話モードは履歴を出す", () => {
+    const container = mount(<MobileSessionView {...makeProps()} />);
+    const chat = container.querySelector('[data-testid="chat-pane"]');
+    expect(chat?.hasAttribute("data-hide-log")).toBe(false);
+    expect(
+      container.querySelector('[data-testid="conversation-map"]')
+    ).toBeNull();
+  });
+
+  it("いまの会話の地図があれば、会話モードの履歴の代わりに地図を出す", () => {
+    testDoubles.conversationMap = true;
+    const container = mount(<MobileSessionView {...makeProps()} />);
+    const chat = container.querySelector('[data-testid="chat-pane"]');
+    expect(chat?.hasAttribute("data-hide-log")).toBe(true);
+    expect(
+      chat?.querySelector(
+        '[data-testid="conversation-map"] [data-testid="diagram-pane"]'
+      )
+    ).not.toBeNull();
   });
 });
 
@@ -1474,7 +1519,10 @@ describe("MobileSessionView の音声モード", () => {
 
   it("会話ビューのイベント列を音声モードへ渡す", () => {
     mount(<MobileSessionView {...makeProps()} />);
-    expect(latestChatProps().onEventsChange).toBe(voiceDoubles.pushEvents);
+    // 会話の地図の時刻も同じ列から取るので、包んだ関数を経由して渡す
+    const events = [{ kind: "user-input" }];
+    act(() => latestChatProps().onEventsChange?.(events, true));
+    expect(voiceDoubles.pushEvents).toHaveBeenCalledWith(events, true);
   });
 });
 

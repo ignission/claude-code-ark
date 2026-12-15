@@ -1,6 +1,7 @@
 /**
  * 会話の地図 (Claude が毎ターン描き直す `conversation-map.diagram.html`) が、いまの会話のものとして
- * あるかを返す。あれば会話ビューの上に地図を出す (SplitViewPane.tsx)。
+ * あるかを返す。あれば会話の履歴の代わりに地図を出す (PCは SplitViewPane.tsx、モバイルは
+ * MobileSessionView.tsx の会話モード)。
  *
  * 地図はworktreeに残るので、`/clear` のあとや同じworktreeの次の会話では前の会話の地図が残る。
  * 読み込んだ会話の最初の行より後に書かれた地図だけを、いまの会話のものとみなす。会話を途中から
@@ -20,10 +21,23 @@ import { DIAGRAM_DIR } from "@ark/shared";
 import { useEffect, useState } from "react";
 import type { Socket } from "socket.io-client";
 import { subscribeDiagram } from "@/lib/diagram-subscriptions";
+import type { JsonlParsedEvent } from "@/lib/jsonl-event-parser";
 
 type TypedSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
 
 export const CONVERSATION_MAP_REL_PATH = `${DIAGRAM_DIR}/conversation-map.diagram.html`;
+
+/** 読み込んだ会話の最初の行の時刻 (epoch ms)。時刻のある行が無ければ null */
+export function conversationStartOf(
+  events: readonly JsonlParsedEvent[]
+): number | null {
+  let start: number | null = null;
+  for (const event of events) {
+    if (event.timestamp === undefined) continue;
+    if (start === null || event.timestamp < start) start = event.timestamp;
+  }
+  return start;
+}
 
 /** 地図がいまの会話のものか。会話の最初の行の時刻が分からなければ、出さない */
 export function isConversationMapFresh(

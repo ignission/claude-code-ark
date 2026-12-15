@@ -43,6 +43,9 @@
  *
  * 音声モード (iPhone) は会話モードの1タップ操作から入る。状態は useVoiceMode、画面は
  * VoiceModeOverlay。JSONL の購読は増やさず、会話ビューのイベント列を onEventsChange で受け取る。
+ *
+ * いまの会話の地図があれば、会話モードの履歴の代わりに地図を出す (PCと同じ形。地図かどうかの
+ * 決まりは useConversationMap.ts)。浮かぶ入力欄まわりはそのまま残し、全文は端末で読む。
  */
 
 import {
@@ -106,6 +109,7 @@ import type { ActiveAuq } from "@/lib/ask-user-question-state";
 import { readClipboardImages } from "@/lib/clipboard-images";
 import { FLOATING_BAR_BOTTOM } from "@/lib/floating-composer";
 import { m } from "@/lib/i18n";
+import type { JsonlParsedEvent } from "@/lib/jsonl-event-parser";
 import {
   deleteSessionDescription,
   resolveSessionHeaderLabels,
@@ -117,6 +121,11 @@ import {
   TONE_CLASSES,
 } from "@/lib/status-tone";
 import { cn } from "@/lib/utils";
+import {
+  CONVERSATION_MAP_REL_PATH,
+  conversationStartOf,
+  useConversationMap,
+} from "../hooks/useConversationMap";
 import { fileToBase64, validateFile } from "../hooks/useFileUpload";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useTerminalLinkInjection } from "../hooks/useTerminalLinkInjection";
@@ -420,6 +429,25 @@ export function MobileSessionView({
     activeAuq,
     onSendMessage,
     onDiagnostic: emitVoiceDiagnostic,
+  });
+  // 会話の地図。会話の最初の行の時刻は、会話ビューのイベント列から取る (購読は増やさない)
+  const [conversationStartMs, setConversationStartMs] = useState<number | null>(
+    null
+  );
+  const pushVoiceEvents = voice.pushEvents;
+  const handleChatEvents = useCallback(
+    (events: JsonlParsedEvent[], hasSnapshot: boolean) => {
+      pushVoiceEvents(events, hasSnapshot);
+      setConversationStartMs(conversationStartOf(events));
+    },
+    [pushVoiceEvents]
+  );
+  const showConversationMap = useConversationMap({
+    socket,
+    isConnected,
+    worktreePath: session.worktreePath,
+    listDiagrams,
+    conversationStartMs,
   });
   const statusStrip = resolveStatusStrip({
     bridgeStatus,
@@ -1168,9 +1196,30 @@ export function MobileSessionView({
             onUploadFile={onUploadFile}
             onOpenTerminal={openTerminal}
             onActiveAuqChange={handleActiveAuqChange}
-            onEventsChange={voice.pushEvents}
+            onEventsChange={handleChatEvents}
             layout="mobile"
             composerAccessory={bottomBarTop}
+            hideLog={showConversationMap}
+            logReplacement={
+              showConversationMap ? (
+                <div
+                  data-testid="conversation-map"
+                  className="flex min-h-0 flex-1 flex-col"
+                >
+                  <DiagramPane
+                    embedded
+                    socket={socket}
+                    isConnected={isConnected}
+                    listDiagrams={listDiagrams}
+                    deleteDiagram={deleteDiagram}
+                    sessionId={session.id}
+                    worktreePath={session.worktreePath}
+                    relPath={CONVERSATION_MAP_REL_PATH}
+                    onSelectDiagram={onSelectDiagram}
+                  />
+                </div>
+              ) : undefined
+            }
           />
         </div>
 
