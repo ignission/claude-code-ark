@@ -1,7 +1,13 @@
 /**
  * SplitViewPane - PC用セッションビュー (上部バー + 会話 + 右の作業エリア + 端末の窓)
  *
- * 左のパネルは会話 (SplitChatPane) だけを出す。端末 (ttyd) は左のパネルの中には置かず、
+ * 左のパネルは会話 (SplitChatPane) を出す。いまの会話の地図 (Claude が毎ターン描き直す
+ * `conversation-map.diagram.html`) があれば、会話の上に地図を出し、チャットはその下に縮める。
+ * 会話の現在地を、チャットをスクロールせずに地図で見るため。チャットは消さずに残す
+ * (入力欄、端末の帯、質問のカード、作業中の表示はチャットの側にある)。地図かどうかの決まりは
+ * useConversationMap.ts、上部バーの「地図」で隠せる。モバイルは会話と図の切り替えがあるので
+ * 出さない。
+ * 端末 (ttyd) は左のパネルの中には置かず、
  * セッションの画面全体に重ねる窓 (FloatingTerminal) の中に置く。
  * - 端末への入口は、会話の入力欄の上の帯 (画面末尾を覗く帯。SplitChatPane が描く)。
  *   帯を押すと窓が開く。窓の枠と閉じ方の決まりは FloatingTerminal.tsx にある
@@ -71,7 +77,7 @@ import type {
   SpecialKey,
   Worktree,
 } from "@ark/shared";
-import { Copy, Keyboard, RefreshCw, X } from "lucide-react";
+import { Copy, Keyboard, Map as MapIcon, RefreshCw, X } from "lucide-react";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -85,8 +91,13 @@ import type { Socket } from "socket.io-client";
 import { useOpenTerminalOnAuq } from "@/hooks/useOpenTerminalOnAuq";
 import { m } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import {
+  CONVERSATION_MAP_REL_PATH,
+  useConversationMap,
+} from "../hooks/useConversationMap";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { focusInput } from "../lib/focus-input";
+import type { JsonlParsedEvent } from "../lib/jsonl-event-parser";
 import {
   inputBarToggleLabel,
   resolveSessionHeaderLabels,
@@ -462,6 +473,28 @@ export function SplitViewPane(props: SplitViewPaneProps) {
     ),
   };
 
+  // 会話の地図。読み込んだ会話の最初の行の時刻より後に書かれた地図だけを出す
+  const [conversationStartMs, setConversationStartMs] = useState<number | null>(
+    null
+  );
+  const handleChatEvents = useCallback((events: JsonlParsedEvent[]) => {
+    let start: number | null = null;
+    for (const event of events) {
+      if (event.timestamp === undefined) continue;
+      if (start === null || event.timestamp < start) start = event.timestamp;
+    }
+    setConversationStartMs(start);
+  }, []);
+  const conversationMap = useConversationMap({
+    socket: props.socket,
+    isConnected: props.isConnected,
+    worktreePath: props.session.worktreePath,
+    listDiagrams: props.listDiagrams,
+    conversationStartMs,
+  });
+  const [mapHidden, setMapHidden] = useState(false);
+  const showConversationMap = conversationMap && !mapHidden;
+
   const labels = resolveSessionHeaderLabels({
     displayName: props.displayName,
     repoName: props.repoName,
@@ -673,6 +706,27 @@ export function SplitViewPane(props: SplitViewPaneProps) {
               />
             </div>
             <div className="flex max-w-full flex-none flex-wrap min-w-0 items-center justify-end gap-1">
+              {conversationMap && (
+                <button
+                  type="button"
+                  onClick={() => setMapHidden(hidden => !hidden)}
+                  aria-label={m.chat.panel.map}
+                  aria-pressed={showConversationMap}
+                  title={
+                    showConversationMap
+                      ? m.chat.panel.mapHide
+                      : m.chat.panel.mapShow
+                  }
+                  className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-[13px] font-medium transition-colors ${
+                    showConversationMap
+                      ? "bg-muted text-foreground"
+                      : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                  }`}
+                >
+                  <MapIcon className="size-4.5" aria-hidden="true" />
+                  <span className="@max-2xl:sr-only">{m.chat.panel.map}</span>
+                </button>
+              )}
               <MessageShortcutQuickButton
                 shortcuts={props.messageShortcuts}
                 onSendMessage={props.onSendMessage}
@@ -704,10 +758,30 @@ export function SplitViewPane(props: SplitViewPaneProps) {
             </div>
           </header>
 
+          {/* 会話の地図。チャットの上に置き、チャットはその下に縮める */}
+          {showConversationMap && (
+            <div
+              data-testid="conversation-map"
+              className="flex h-[58%] min-h-40 shrink-0 flex-col border-b border-border"
+            >
+              <DiagramPane
+                embedded
+                socket={props.socket}
+                isConnected={props.isConnected}
+                listDiagrams={props.listDiagrams}
+                deleteDiagram={props.deleteDiagram}
+                sessionId={props.session.id}
+                worktreePath={props.session.worktreePath}
+                relPath={CONVERSATION_MAP_REL_PATH}
+                onSelectDiagram={props.onSelectDiagram}
+              />
+            </div>
+          )}
           {/* 会話: JSONL tail のチャットビュー。入力欄 / 端末の帯 / AUQ カード /
               slash 補完 / ファイルアップロード / busy・AWAITING 表示を内包する */}
           <div className="min-h-0 flex-1 overflow-hidden">
             <SplitChatPane
+              onEventsChange={handleChatEvents}
               socket={props.socket}
               session={props.session}
               isActive={props.isActive}

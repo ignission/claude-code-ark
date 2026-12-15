@@ -78,6 +78,7 @@ import {
   useBoardTodos,
 } from "@/lib/board-todo-context";
 import { requestChatDraft } from "@/lib/chat-draft-store";
+import { subscribeDiagram } from "@/lib/diagram-subscriptions";
 import { m } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import {
@@ -150,6 +151,11 @@ export interface DiagramPaneProps {
   ) => Promise<DiagramDeleteResponse>;
   /** 未接続時は null。null の間は診断購読をスキップする */
   socket: TypedSocket | null;
+  /**
+   * 会話の上に地図として埋め込む。図の切り替え・削除・画像のコピーの列と、図が無いときの
+   * 案内やTODOの一覧を出さず、図そのものだけを見せる (図が読めない間は何も出さない)
+   */
+  embedded?: boolean;
 }
 
 /** ピンチの層 (diagram-pinch-layer.ts) が port 経由で送ってくるピンチ */
@@ -481,6 +487,7 @@ export function DiagramPane({
   listDiagrams,
   deleteDiagram,
   onSelectDiagram,
+  embedded = false,
 }: DiagramPaneProps) {
   const [html, setHtml] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -714,7 +721,8 @@ export function DiagramPane({
   // 古い購読を解除してから新しい購読を張る。アンマウント時も同様に解除する。
   useEffect(() => {
     if (!socket || !isConnected || !relPath) return;
-    socket.emit("diagram:subscribe", { worktreePath, relPath });
+    // 同じ図を会話の上の地図でも見ているので、購読は数えて張る
+    const release = subscribeDiagram(socket, worktreePath, relPath);
     const onUpdated = (data: { worktreePath: string; relPath: string }) => {
       if (data.worktreePath === worktreePath && data.relPath === relPath) {
         void load();
@@ -724,7 +732,7 @@ export function DiagramPane({
     socket.on("diagram:updated", onUpdated);
     return () => {
       socket.off("diagram:updated", onUpdated);
-      socket.emit("diagram:unsubscribe", { worktreePath, relPath });
+      release();
     };
   }, [socket, isConnected, worktreePath, relPath, load]);
 
@@ -985,26 +993,28 @@ export function DiagramPane({
       {zoomedImage && (
         <DiagramImageZoom image={zoomedImage} onClose={closeZoomedImage} />
       )}
-      <DiagramSwitcher
-        diagrams={diagrams}
-        currentRelPath={relPath}
-        openKey={openKey}
-        onSelect={selectedRelPath =>
-          onSelectDiagram(selectedRelPath, worktreePath)
-        }
-        listLoading={listLoading}
-        listError={listError}
-        onRetry={() => setListRefreshKey(key => key + 1)}
-        onDelete={handleDelete}
-        isConnected={isConnected}
-        isDeleting={isDeleting}
-        notice={deleteMessage}
-        onCopyImage={
-          relPath && html !== null && !error ? handleCopyImage : undefined
-        }
-        copyingImage={copyingImage}
-      />
-      {deleteMessage && (
+      {!embedded && (
+        <DiagramSwitcher
+          diagrams={diagrams}
+          currentRelPath={relPath}
+          openKey={openKey}
+          onSelect={selectedRelPath =>
+            onSelectDiagram(selectedRelPath, worktreePath)
+          }
+          listLoading={listLoading}
+          listError={listError}
+          onRetry={() => setListRefreshKey(key => key + 1)}
+          onDelete={handleDelete}
+          isConnected={isConnected}
+          isDeleting={isDeleting}
+          notice={deleteMessage}
+          onCopyImage={
+            relPath && html !== null && !error ? handleCopyImage : undefined
+          }
+          copyingImage={copyingImage}
+        />
+      )}
+      {!embedded && deleteMessage && (
         <div
           className="shrink-0 whitespace-pre-line border-b border-destructive/20 bg-destructive/10 px-3 py-2 text-xs text-destructive"
           role="status"
@@ -1013,7 +1023,7 @@ export function DiagramPane({
         </div>
       )}
       <div className="relative min-h-0 flex-1">
-        {!relPath ? (
+        {embedded && (!relPath || error || html === null) ? null : !relPath ? (
           <div className="flex h-full flex-col items-center justify-center gap-4 overflow-y-auto p-4 text-sm text-muted-foreground">
             {getDiagramEmptyState(diagrams.length)}
             {fallbackTodos}

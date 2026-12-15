@@ -26,6 +26,13 @@ const testDoubles = vi.hoisted(() => ({
   splitChatPane: vi.fn(),
   /** TerminalPane が描画のたびに呼ぶフック。描画の回数を数えるのに使う */
   terminalPaneRender: vi.fn(),
+  /** いまの会話の地図があるか (useConversationMap の返り値) */
+  conversationMap: false,
+}));
+
+vi.mock("../hooks/useConversationMap", () => ({
+  CONVERSATION_MAP_REL_PATH: ".claude/diagrams/conversation-map.diagram.html",
+  useConversationMap: () => testDoubles.conversationMap,
 }));
 
 vi.mock("./SplitChatPane", () => ({
@@ -1629,5 +1636,43 @@ describe("PC 画面末尾の更新と再描画", () => {
 
     expect(first).not.toHaveBeenCalled();
     expect(second).toHaveBeenCalledWith("y");
+  });
+});
+
+describe("PC 会話の地図", () => {
+  afterEach(() => {
+    testDoubles.conversationMap = false;
+  });
+
+  it("いまの会話の地図が無ければ、会話だけを出し、地図のボタンも出さない", () => {
+    const session = makeSession("map-none");
+    const container = mount(paneSection(session, true));
+    expect(
+      container.querySelector('[data-testid="conversation-map"]')
+    ).toBeNull();
+    expect(container.querySelector('button[aria-label="地図"]')).toBeNull();
+    expect(
+      container.querySelector('[data-testid="chat-map-none"]')
+    ).not.toBeNull();
+  });
+
+  it("地図があれば会話の上に出し、上部バーの「地図」で隠しても会話は残す", () => {
+    testDoubles.conversationMap = true;
+    const session = makeSession("map-on");
+    const container = mount(paneSection(session, true));
+    const map = container.querySelector('[data-testid="conversation-map"]');
+    expect(map?.querySelector('[data-testid="diagram-pane"]')).not.toBeNull();
+    const toggle = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="地図"]'
+    );
+    expect(toggle?.getAttribute("aria-pressed")).toBe("true");
+    act(() => toggle?.click());
+    expect(
+      container.querySelector('[data-testid="conversation-map"]')
+    ).toBeNull();
+    expect(toggle?.getAttribute("aria-pressed")).toBe("false");
+    expect(
+      container.querySelector('[data-testid="chat-map-on"]')
+    ).not.toBeNull();
   });
 });
