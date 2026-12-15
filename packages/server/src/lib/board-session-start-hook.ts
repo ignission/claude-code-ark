@@ -4,6 +4,8 @@ import { DIAGRAM_DIR } from "@ark/shared";
 
 export const BOARD_SESSION_START_HOOK_FILENAME =
   "ark-board-session-start-hook.sh";
+export const BOARD_TURN_REMINDER_HOOK_FILENAME =
+  "ark-board-turn-reminder-hook.sh";
 
 /**
  * Board MCP を使うセッションへ SessionStart hook で渡す説明。
@@ -33,6 +35,13 @@ export const BOARD_SESSION_START_HOOK_FILENAME =
  * 「作業を終えるたびに」「ToolSearch で読み込んで」「忘れて省かない」まで書いて呼ばれた。
  * 単なる質問への回答では呼ばれないことも確かめてある。文言を弱める前に試し直すこと。
  *
+ * 会話の地図は、起動時の文だけでは描かれなかった (別のセッションで、文は届いていたのに
+ * 26ターン一度も描かなかった。起動時に一度読む文は、会話が進むと効かなくなる)。そこで
+ * UserPromptSubmit hook で、毎ターンの依頼に短い念押し (BOARD_TURN_REMINDER) を足す。
+ * 「コンテキスト機構は持たない」のもう一つの例外で、ユーザーが決めた (2026-12-16)。
+ * 足すのは静的な1文だけで、状態を持たず、描いたかを確かめもしない (確かめて描き直させる
+ * Stop hook は、以前壊れた配達装置と同じ型なので選ばなかった)。
+ *
  * task_start の文の最後は、子の終わりを知る方法 (SendMessage の notify_when_idle)。知らせるのは
  * Claude Code で、Ark は宛先の名前 (peerName) を返すだけ (task-start.ts の「親子」)。
  */
@@ -46,6 +55,9 @@ export const BOARD_SESSION_CONTEXT = [
   "To start a child task that proceeds in another worktree, use task_start instead of creating a git worktree yourself (it starts as an Ark session and sends prompt as the first message. The child appears as its own row in Ark's list). Pass repo to start it in another repository. task_list returns the current state and the last reply of each child you started, so call it to learn what a child said; you do not need to ask the child to report back. To learn when a child finishes, send SendMessage({to: peerName, notify_when_idle: true}) with the peerName that task_start and task_list return (if SendMessage is a deferred tool, load it with ToolSearch first); Claude Code tells you once when the child's turn ends, including a pause partway through the work (e.g. waiting for CI in the background), so read the last reply in the notice (or lastReply from task_list) and, if the child is not done yet, send it again to keep waiting. Ark itself never reports a child's progress to you.",
 ].join("\n");
 
+/** 毎ターンの依頼に足す念押し (上の「会話の地図は、起動時の文だけでは」) */
+export const BOARD_TURN_REMINDER = `Ark: before your final reply this turn, redraw the conversation map (${DIAGRAM_DIR}/conversation-map.diagram.html) as the session-start context describes: the whole file, short, for both light and dark. Skip it only when this is the first turn and a single quick question.`;
+
 function posixShellQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
@@ -55,12 +67,29 @@ function posixShellQuote(value: string): string {
  * hook は静的 JSON を stdout へ返すだけで、文言をコマンド引数へ展開しない。
  */
 export function writeBoardSessionStartHookFile(dataDir: string): string {
-  const hookPath = path.join(dataDir, BOARD_SESSION_START_HOOK_FILENAME);
+  return writeContextHookFile(
+    path.join(dataDir, BOARD_SESSION_START_HOOK_FILENAME),
+    "SessionStart",
+    BOARD_SESSION_CONTEXT
+  );
+}
+
+/** UserPromptSubmit hook の実体 (毎ターンの念押し) を data dir に生成し、そのパスを返す */
+export function writeBoardTurnReminderHookFile(dataDir: string): string {
+  return writeContextHookFile(
+    path.join(dataDir, BOARD_TURN_REMINDER_HOOK_FILENAME),
+    "UserPromptSubmit",
+    BOARD_TURN_REMINDER
+  );
+}
+
+function writeContextHookFile(
+  hookPath: string,
+  hookEventName: "SessionStart" | "UserPromptSubmit",
+  additionalContext: string
+): string {
   const output = JSON.stringify({
-    hookSpecificOutput: {
-      hookEventName: "SessionStart",
-      additionalContext: BOARD_SESSION_CONTEXT,
-    },
+    hookSpecificOutput: { hookEventName, additionalContext },
   });
   const script = `#!/bin/sh\nprintf '%s\\n' ${posixShellQuote(output)}\n`;
 

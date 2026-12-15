@@ -31,6 +31,8 @@ import {
 import {
   BOARD_SESSION_CONTEXT,
   BOARD_SESSION_START_HOOK_FILENAME,
+  BOARD_TURN_REMINDER,
+  BOARD_TURN_REMINDER_HOOK_FILENAME,
 } from "./board-session-start-hook.js";
 import { getDataDir } from "./paths.js";
 import { SCREEN_STALE_MS, SESSION_HOOK_EVENTS } from "./session-hook-status.js";
@@ -64,7 +66,11 @@ describe("AuqHookBridge - hooks settings", () => {
         matcher?: string;
         hooks: Array<{ command: string }>;
       }>;
-      const status = entries[entries.length - 1];
+      // UserPromptSubmit には会話の地図の念押しも並ぶので、状態の hook を中身で探す
+      const status = entries.find(e =>
+        e.hooks[0]?.command.includes("/api/internal/session-hook")
+      ) as (typeof entries)[number];
+      expect(status).toBeDefined();
       // matcher 無し = すべての道具・すべての source で発火する
       expect(status.matcher).toBeUndefined();
       const command = status.hooks[0].command;
@@ -143,6 +149,31 @@ describe("AuqHookBridge - hooks settings", () => {
     });
     expect(output.hookSpecificOutput.additionalContext).toContain("board_open");
     expect(output.hookSpecificOutput.additionalContext).toContain("todo_add");
+  });
+
+  it("UserPromptSubmit では状態の報告に加えて、毎ターンの会話の地図の念押しを返す", () => {
+    createDataDir();
+    const settingsPath = new AuqHookBridge().writeSettingsFile(4012);
+    const settings = JSON.parse(fs.readFileSync(settingsPath, "utf-8"));
+    const entries = settings.hooks.UserPromptSubmit as {
+      hooks: { command: string }[];
+    }[];
+    expect(entries).toHaveLength(2);
+    const command = entries[1]?.hooks[0]?.command as string;
+    expect(command).toContain(BOARD_TURN_REMINDER_HOOK_FILENAME);
+    const output = JSON.parse(
+      execSync(command, {
+        stdio: ["ignore", "pipe", "pipe"],
+        encoding: "utf-8",
+      })
+    );
+    expect(output).toEqual({
+      hookSpecificOutput: {
+        hookEventName: "UserPromptSubmit",
+        additionalContext: BOARD_TURN_REMINDER,
+      },
+    });
+    expect(BOARD_TURN_REMINDER).toContain("conversation-map.diagram.html");
   });
 });
 
