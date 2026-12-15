@@ -39,7 +39,10 @@ export const TODO_LAYER = `<script id="${DIAGRAM_TODO_LAYER_MARKER}">
   var DONE_ATTR="data-ark-todo-done";
   var GONE_ATTR="data-ark-todo-gone";
   var CHECK_ACTIONS={done:true,undone:true};
-  var LINK_COLORS={plain:"#0969da",done:"#0969da",open:"#9a6700"};
+  // Buttons drawn in the diagram take the row's text color, so they read on a light or a dark
+  // diagram alike. The tray is Ark's own box, so it follows the system theme as Ark does
+  var DARK=!!(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches);
+  var TRAY=DARK?{fg:"#e6edf3",bg:"#161b22",line:"#30363d",head:"#21262d",muted:"#8d96a0"}:{fg:"#1f2328",bg:"#fff",line:"#d0d7de",head:"#f6f8fa",muted:"#59636e"};
   var BASE="all:initial;font:500 12px/1.4 system-ui,sans-serif;cursor:pointer;-webkit-tap-highlight-color:transparent;";
   var style=document.createElement("style");
   style.textContent="["+DONE_ATTR+"]{text-decoration:line-through;opacity:.55;}["+GONE_ATTR+"]{display:none!important;}";
@@ -68,10 +71,10 @@ export const TODO_LAYER = `<script id="${DIAGRAM_TODO_LAYER_MARKER}">
       var on=spec.action==="undone";
       // The circle is 16px, but the button around it is 30px to be pressable by a finger.
       // Negative margins keep the row's layout as if only the circle were there
-      el.setAttribute("style",BASE+"display:inline-block;box-sizing:border-box;padding:7px;margin:-7px -1px -7px -7px;vertical-align:-2px;");
+      el.setAttribute("style",BASE+"display:inline-block;box-sizing:border-box;padding:7px;margin:-7px -1px -7px -7px;vertical-align:-2px;color:inherit;");
       var dot=document.createElement("span");
       dot.textContent=on?"\u2713":"";
-      dot.setAttribute("style","display:flex;align-items:center;justify-content:center;box-sizing:border-box;width:16px;height:16px;border-radius:50%;font:700 11px/1 system-ui,sans-serif;"+(on?"background:#1a7f37;color:#fff;border:1.5px solid #1a7f37;":"background:#fff;color:transparent;border:1.5px solid #8c959f;"));
+      dot.setAttribute("style","display:flex;align-items:center;justify-content:center;box-sizing:border-box;width:16px;height:16px;border-radius:50%;font:700 11px/1 system-ui,sans-serif;"+(on?"background:#1a7f37;color:#fff;border:1.5px solid #1a7f37;":"background:transparent;border:1.5px solid currentColor;opacity:.5;"));
       el.appendChild(dot);
       return el;
     }
@@ -87,10 +90,10 @@ export const TODO_LAYER = `<script id="${DIAGRAM_TODO_LAYER_MARKER}">
       var el=press(document.createElement("button"),item,spec);
       if(spec.action==="remove"){
         el.textContent="\u00d7";
-        el.setAttribute("style",BASE+"display:inline-block;padding:7px 8px;margin:-7px -4px -7px 0;color:#8c959f;font-size:15px;line-height:1;vertical-align:-1px;");
+        el.setAttribute("style",BASE+"display:inline-block;padding:7px 8px;margin:-7px -4px -7px 0;color:inherit;opacity:.45;font-size:15px;line-height:1;vertical-align:-1px;");
       }else{
         el.textContent=spec.label;
-        el.setAttribute("style",BASE+"display:inline-block;padding:6px 4px;margin:-6px 0;color:"+(LINK_COLORS[spec.tone]||LINK_COLORS.plain)+";text-decoration:underline;text-underline-offset:2px;text-decoration-color:rgba(9,105,218,.35);white-space:nowrap;");
+        el.setAttribute("style",BASE+"display:inline-block;padding:6px 4px;margin:-6px 0;color:inherit;opacity:.7;text-decoration:underline;text-underline-offset:2px;white-space:nowrap;");
       }
       wrap.appendChild(el);
     }
@@ -99,7 +102,7 @@ export const TODO_LAYER = `<script id="${DIAGRAM_TODO_LAYER_MARKER}">
   function host(child){
     var h=document.createElement("span");
     h.setAttribute(BAR_ATTR,"");
-    h.setAttribute("style","all:initial;display:inline;");
+    h.setAttribute("style","all:initial;display:inline;color:inherit;");
     h.attachShadow({mode:"open"}).appendChild(child);
     return h;
   }
@@ -119,12 +122,12 @@ export const TODO_LAYER = `<script id="${DIAGRAM_TODO_LAYER_MARKER}">
     trayHost.setAttribute("style","all:initial!important;position:fixed!important;left:12px!important;bottom:12px!important;z-index:2147483645!important;display:block!important;max-width:calc(100% - 140px)!important;");
     var root=trayHost.attachShadow({mode:"open"});
     var box=document.createElement("div");
-    box.setAttribute("style","font:13px/1.45 system-ui,sans-serif;color:#1f2328;background:#fff;border:1px solid #d0d7de;border-radius:10px;box-shadow:0 4px 14px rgba(0,0,0,.12);overflow:hidden;");
+    box.setAttribute("style","font:13px/1.45 system-ui,sans-serif;color:"+TRAY.fg+";background:"+TRAY.bg+";border:1px solid "+TRAY.line+";border-radius:10px;box-shadow:0 4px 14px rgba(0,0,0,.12);overflow:hidden;");
     var head=document.createElement("button");
     head.type="button";
     head.setAttribute("data-key","tray");
     head.textContent=state.trayTitle+" ("+items.length+")";
-    head.setAttribute("style","display:block;width:100%;text-align:left;padding:7px 11px;border:0;background:#f6f8fa;font:600 12px/1.2 system-ui,sans-serif;color:#59636e;cursor:pointer;");
+    head.setAttribute("style","display:block;width:100%;text-align:left;padding:7px 11px;border:0;background:"+TRAY.head+";font:600 12px/1.2 system-ui,sans-serif;color:"+TRAY.muted+";cursor:pointer;");
     head.addEventListener("click",function(event){
       event.preventDefault();
       event.stopPropagation();
@@ -138,7 +141,7 @@ export const TODO_LAYER = `<script id="${DIAGRAM_TODO_LAYER_MARKER}">
       for(var i=0;i<items.length;i++){
         var li=document.createElement("li");
         li.setAttribute("data-ark-tray-todo",items[i].id);
-        li.setAttribute("style","padding:5px 0;border-top:1px solid #eaeef2;");
+        li.setAttribute("style","padding:5px 0;border-top:1px solid "+TRAY.line+";");
         var mark=check(items[i]);
         if(mark)li.appendChild(mark);
         var text=document.createElement("span");

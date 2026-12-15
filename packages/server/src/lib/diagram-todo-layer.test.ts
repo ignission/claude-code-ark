@@ -88,6 +88,23 @@ describe("ボードのTODO", () => {
     ]);
   });
 
+  it("図の中のボタンは行の文字色を受け継ぎ、明るい図でも暗い図でも読める", () => {
+    document.body.innerHTML =
+      '<li data-ark-todo="a" style="color: rgb(230, 237, 243)">地図の枝</li>';
+    sendState([
+      { id: "a", text: "地図の枝", done: false, buttons: [done, here] },
+    ]);
+    const li = document.querySelector("li") as Element;
+    const hosts = li.querySelectorAll<HTMLElement>("[data-ark-todo-bar]");
+    for (const h of hosts) {
+      expect(h.getAttribute("style")).toContain("color:inherit");
+    }
+    for (const b of barButtons(li)) {
+      expect(b.getAttribute("style")).toContain("color:inherit");
+      expect(b.getAttribute("style")).not.toMatch(/#[0-9a-f]{3,6}/i);
+    }
+  });
+
   it("状態が届き直してもボタンを重ねず、完了の印を付け替える", () => {
     document.body.innerHTML = '<li data-ark-todo="a">地図の枝</li>';
     sendState([{ id: "a", text: "x", done: false, buttons: [done] }]);

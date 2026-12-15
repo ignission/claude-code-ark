@@ -82,5 +82,6 @@ describe("BOARD_SESSION_CONTEXT の会話の地図", () => {
     expect(BOARD_SESSION_CONTEXT).toContain("instead of adding to it");
     expect(BOARD_SESSION_CONTEXT).toContain("data-ark-next");
     expect(BOARD_SESSION_CONTEXT).toContain("data-ark-todo");
+    expect(BOARD_SESSION_CONTEXT).toContain("prefers-color-scheme");
   });
 });
