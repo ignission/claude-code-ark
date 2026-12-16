@@ -18,16 +18,13 @@ function visibleOne<T extends Element = HTMLElement>(
 
 /**
  * 端末の窓が開いていれば端末、閉じていれば会話の入力欄にフォーカスを置く。
- * 窓が開いているのに端末がフォーカスを受けられないとき (iframeがまだ無い、ファイルの
+ * 窓が開いているのに端末がフォーカスを受けられないとき (端末がまだ無い、ファイルの
  * タブを見ていて隠れている) は、窓の枠に置く。会話の入力欄には置かない
  * (窓の後ろの入力欄に打ったキーが入り、Enterで送られてしまうため)
  */
 export function focusInput(root: ParentNode): void {
-  const terminal = visibleOne<HTMLIFrameElement>(
-    root,
-    'iframe[data-focus-target="terminal"]'
-  );
-  if (terminal) {
+  const terminal = visibleOne(root, '[data-focus-target="terminal"]');
+  if (terminal instanceof HTMLIFrameElement) {
     // ttyd は同じ出どころなので、中の xterm (`window.term`) へ直接フォーカスを渡せる
     const term = (
       terminal.contentWindow as unknown as {
@@ -37,6 +34,11 @@ export function focusInput(root: ParentNode): void {
     terminal.focus();
     term?.focus?.();
     if (terminal.ownerDocument.activeElement === terminal) return;
+  } else if (terminal) {
+    // ghostty-web 版 (`GhosttyTerminal.tsx`)。端末の要素が tabindex を持ち、
+    // キー入力もこの要素で受ける
+    terminal.focus();
+    if (terminal.contains(terminal.ownerDocument.activeElement)) return;
   }
   const terminalWindow = visibleOne(
     root,

@@ -41,11 +41,13 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { m } from "@/lib/i18n";
+import { prefersIframeTerminal } from "@/lib/terminal-renderer";
 import { fileToBase64, validateFile } from "../hooks/useFileUpload";
 import { useIsMobile } from "../hooks/useMobile";
 import { useTerminalLinkInjection } from "../hooks/useTerminalLinkInjection";
 import { useTtydReconnect } from "../hooks/useTtydReconnect";
 import { FileViewerPane } from "./FileViewerPane";
+import { GhosttyTerminal, type GhosttyTerminalHandle } from "./GhosttyTerminal";
 import { HtmlViewerPane } from "./HtmlViewerPane";
 import { ViewerTabBar } from "./ViewerTabBar";
 
@@ -166,8 +168,11 @@ export const TerminalPane = memo(function TerminalPane({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [iframeKey, setIframeKey] = useState(0);
+  const ghosttyRef = useRef<GhosttyTerminalHandle>(null);
+  const [isIframe] = useState(prefersIframeTerminal);
 
-  // ttyd iframe内のxterm.jsにリンク検出をインジェクト（共通フック）
+  // ttyd iframe内のxterm.jsにリンク検出をインジェクト（共通フック）。
+  // ghostty-web 版では iframe が無いので何もしない
   useTerminalLinkInjection(iframeRef, iframeKey);
 
   // 全ての添付ファイル（画像/非画像）を共通でプレビューダイアログに集約する
@@ -219,6 +224,10 @@ export const TerminalPane = memo(function TerminalPane({
 
   // Reload iframe
   const handleReloadIframe = () => {
+    if (!isIframe) {
+      ghosttyRef.current?.reconnect();
+      return;
+    }
     setIframeKey(prev => prev + 1);
   };
 
@@ -436,8 +445,11 @@ export const TerminalPane = memo(function TerminalPane({
   // スリープ復帰やモバイルのバックグラウンド復帰で ttyd の WebSocket が落ちると
   // 端末は "Press ⏎ to Reconnect" のまま固まる。表示中のターミナルに限って
   // 検出し、iframe を貼り直して復帰させる。
+  const isTerminalShown =
+    isVisible && tabs[effectiveActiveTabIndex]?.type === "terminal";
+  // ghostty-web 版は WebSocket を自分で持ち、切れたら自分で張り直す
   useTtydReconnect(iframeRef, iframeKey, {
-    isVisible: isVisible && tabs[effectiveActiveTabIndex]?.type === "terminal",
+    isVisible: isIframe && isTerminalShown,
     onReload: handleReloadIframe,
   });
 
@@ -490,7 +502,13 @@ export const TerminalPane = memo(function TerminalPane({
           className="h-full rounded-lg p-2 overflow-hidden"
           style={{ backgroundColor: TERMINAL_BG }}
         >
-          {session.ttydUrl || session.ttydPort ? (
+          {(session.ttydUrl || session.ttydPort) && !isIframe ? (
+            <GhosttyTerminal
+              ref={ghosttyRef}
+              sessionId={session.id}
+              isVisible={isTerminalShown}
+            />
+          ) : session.ttydUrl || session.ttydPort ? (
             <iframe
               key={iframeKey}
               ref={iframeRef}

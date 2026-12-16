@@ -65,6 +65,11 @@ vi.mock("../hooks/useMobile", () => ({
   useIsMobile: () => false,
 }));
 
+// 端末の窓の開閉とフォーカスは iframe 版で確かめる (ghostty-web 版は jsdom に canvas が無く描けない)
+vi.mock("@/lib/terminal-renderer", () => ({
+  prefersIframeTerminal: () => true,
+}));
+
 vi.mock("../hooks/useTerminalLinkInjection", () => ({
   useTerminalLinkInjection: () => {
     testDoubles.terminalPaneRender();

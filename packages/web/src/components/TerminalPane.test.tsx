@@ -22,6 +22,35 @@ vi.mock("../hooks/useTerminalLinkInjection", () => ({
   useTerminalLinkInjection: () => undefined,
 }));
 
+const rendererDoubles = vi.hoisted(() => ({
+  iframe: true,
+  reconnect: vi.fn(),
+}));
+
+vi.mock("@/lib/terminal-renderer", () => ({
+  prefersIframeTerminal: () => rendererDoubles.iframe,
+}));
+
+// ghostty-web は jsdom に canvas が無く描けないので、置き場所と取っ手だけの代役にする
+vi.mock("./GhosttyTerminal", async () => {
+  const { useImperativeHandle } = await import("react");
+  return {
+    GhosttyTerminal: ({
+      ref,
+      sessionId,
+    }: {
+      ref?: import("react").Ref<{ reconnect: () => void; focus: () => void }>;
+      sessionId: string;
+    }) => {
+      useImperativeHandle(ref, () => ({
+        reconnect: rendererDoubles.reconnect,
+        focus: () => {},
+      }));
+      return <div data-testid="ghostty-terminal" data-session={sessionId} />;
+    },
+  };
+});
+
 const mountedRoots: Array<{ root: Root; container: HTMLDivElement }> = [];
 
 function makeSession(): ManagedSession {
@@ -81,6 +110,8 @@ function handleOf(
 
 beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  rendererDoubles.iframe = true;
+  rendererDoubles.reconnect.mockClear();
   toastDoubles.success.mockClear();
   toastDoubles.info.mockClear();
   toastDoubles.error.mockClear();
@@ -169,5 +200,29 @@ describe("TerminalPane (PC上部バーから呼ぶ操作)", () => {
       );
     });
     expect(writeText).toHaveBeenCalledWith("tmux buffer");
+  });
+});
+
+describe("TerminalPane (ghostty-web 版)", () => {
+  it("iframe を置かず、ghostty-web の端末を額縁の中に置く", () => {
+    rendererDoubles.iframe = false;
+    const { container } = mountTerminal();
+
+    const frame = container.querySelector('[data-testid="terminal-frame"]');
+    expect(frame?.querySelector("iframe")).toBeNull();
+    expect(
+      frame
+        ?.querySelector('[data-testid="ghostty-terminal"]')
+        ?.getAttribute("data-session")
+    ).toBe("terminal-handle");
+  });
+
+  it("reload は iframe を貼り直さず、端末に張り直させる", () => {
+    rendererDoubles.iframe = false;
+    const { ref } = mountTerminal();
+
+    act(() => handleOf(ref).reload());
+
+    expect(rendererDoubles.reconnect).toHaveBeenCalledTimes(1);
   });
 });
