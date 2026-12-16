@@ -16,6 +16,13 @@
 /** 報告 1 回あたりの移動量 (px)。tmux は報告 1 回で数行スクロールするので、細かく送らない */
 export const WHEEL_PIXELS_PER_REPORT = 50;
 
+/**
+ * モバイルのスワイプで、報告 1 回あたりの指の移動量 (px)。iframe 版
+ * (`useTerminalLinkInjection.ts` の SWIPE_LINE_HEIGHT) と同じにする。
+ * ホイールと同じ 50px では報告が少なすぎ、スクロールが指についてこない
+ */
+export const SWIPE_PIXELS_PER_REPORT = 8;
+
 /** SGR 形式のホイールの報告。列と行は 1 始まり */
 export function encodeSgrWheel(
   direction: "up" | "down",

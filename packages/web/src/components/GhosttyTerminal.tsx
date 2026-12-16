@@ -48,6 +48,7 @@ import { readTerminalLine, toCellRange } from "@/lib/terminal-line-text";
 import {
   createWheelAccumulator,
   encodeSgrWheel,
+  SWIPE_PIXELS_PER_REPORT,
   wheelDeltaPixels,
 } from "@/lib/terminal-wheel";
 import {
@@ -224,19 +225,25 @@ export function GhosttyTerminal({
     };
 
     const wheel = createWheelAccumulator();
+    const swipe = createWheelAccumulator(SWIPE_PIXELS_PER_REPORT);
     let lineRemainder = 0;
     /**
      * スクロールする (px、下へ = 新しい方へが正)。tmux がマウスの報告を求めていれば
      * 報告として送り、通常の画面なら端末自身の履歴を動かす
      */
-    const scrollBy = (deltaY: number, clientX: number, clientY: number) => {
+    const scrollBy = (
+      deltaY: number,
+      clientX: number,
+      clientY: number,
+      accumulator = wheel
+    ) => {
       const t = term;
       if (!t || !element) return;
       const metrics = t.renderer?.getMetrics();
       const cellWidth = metrics?.width || 8;
       const lineHeight = metrics?.height || 17;
       if (t.hasMouseTracking()) {
-        const report = wheel.add(deltaY);
+        const report = accumulator.add(deltaY);
         if (!report) return;
         const rect = element.getBoundingClientRect();
         const column = Math.floor((clientX - rect.left) / cellWidth) + 1;
@@ -395,7 +402,12 @@ export function GhosttyTerminal({
         touchStart.moved = true;
       }
       // 指を上へ動かしたら新しい方へ (内容が指についてくる向き)
-      scrollBy(touchStart.lastY - point.clientY, point.clientX, point.clientY);
+      scrollBy(
+        touchStart.lastY - point.clientY,
+        point.clientX,
+        point.clientY,
+        swipe
+      );
       touchStart.lastY = point.clientY;
     };
     const handleTouchEnd = (event: TouchEvent) => {
