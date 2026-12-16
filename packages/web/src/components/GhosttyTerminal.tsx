@@ -16,7 +16,8 @@
  * - リンク: ファイルパスは公開 API (`registerLinkProvider`) で `ark:open-file` を
  *   投げる。URL は ghostty-web の既定 (Ctrl / Cmd + クリックで新しいタブ) のまま
  * - フォーカス: 端末の要素自体が tabindex を持つので、`focus-input.ts` は
- *   要素の `focus()` を呼ぶだけでよい
+ *   要素の `focus()` を呼ぶだけでよい。張り直しでは `open()` にフォーカスを取らせず、
+ *   元が端末にあったときだけ新しい端末へ移す
  * - ホイール: tmux がマウスの報告を求めている間は、ホイールを報告に変えて送る
  *   (`terminal-wheel.ts`。ghostty-web のままだと ↑ / ↓ キーになる)
  * - モバイル (`touch`): スワイプをホイールと同じ道でスクロールにし、タップでリンクを開く。
@@ -190,38 +191,26 @@ export function GhosttyTerminal({
       attempt++;
     };
 
+    /** 最後に合わせた端末の大きさ。隠れたまま作り直すとき、既定の 80x24 を tmux に送らない */
+    let lastSize: { cols: number; rows: number } | null = null;
+
     /**
-     * `Terminal.open()` は自分にフォーカスを移す (0 ms 後にもう 1 度)。張り直しのたびに
-     * 入力バーなどからフォーカスを奪わないよう、元の場所へ戻す。元が端末自身か、
-     * 端末の現れるのを待っていた窓の枠なら、端末に置いたままにする
+     * ghostty-web の読み込みが済んでいなければ読み込んでから、端末を作る。
+     * 読み込みに失敗していても、再読み込みのボタンと復帰の合図でやり直せる
      */
-    const keepFocusOutside = (
-      previous: Element | null,
-      opened: HTMLElement
-    ) => {
-      if (
-        previous instanceof HTMLElement &&
-        (host.contains(previous) ||
-          previous.dataset.focusTarget === "terminal-window")
-      ) {
+    const boot = () => {
+      if (ghostty) {
+        start();
         return;
       }
-      const restore = () => {
-        const active = document.activeElement;
-        if (!(active instanceof HTMLElement) || !opened.contains(active))
-          return;
-        if (
-          previous instanceof HTMLElement &&
-          previous.isConnected &&
-          previous !== document.body
-        ) {
-          previous.focus();
-        } else {
-          active.blur();
-        }
-      };
-      restore();
-      setTimeout(restore, 0);
+      loadGhostty()
+        .then(mod => {
+          ghostty = mod;
+          if (!disposed) start();
+        })
+        .catch(err => {
+          console.error("[ark] Failed to load ghostty-web", err);
+        });
     };
 
     const wheel = createWheelAccumulator();
@@ -265,8 +254,13 @@ export function GhosttyTerminal({
     };
 
     const start = () => {
-      // 作り直す前に見る (古い端末を外すと、フォーカスは body へ移ってしまう)
+      // 作り直す前に見る (古い端末を外すと、フォーカスは body へ移ってしまう)。
+      // 端末自身か、端末の現れるのを待っていた窓の枠にあったなら、新しい端末に置く
       const previousFocus = document.activeElement;
+      const keepTerminalFocus =
+        previousFocus instanceof HTMLElement &&
+        (host.contains(previousFocus) ||
+          previousFocus.dataset.focusTarget === "terminal-window");
       teardown();
       if (disposed || !ghostty) return;
 
@@ -281,11 +275,22 @@ export function GhosttyTerminal({
         fontSize: 14,
         fontFamily: "JetBrains Mono, Menlo, Monaco, monospace",
         theme: { background: TERMINAL_BG, foreground: TERMINAL_FG },
+        ...lastSize,
       });
       const fit = new ghostty.FitAddon();
       t.loadAddon(fit);
-      t.open(element);
-      keepFocusOutside(previousFocus, element);
+      // `open()` は最後に自分へフォーカスを移す (0 ms 後にもう 1 度)。張り直しのたびに
+      // 入力バーなどから奪わないよう、open の間だけ止める。あとで呼び出し側や
+      // focus-input.ts が移すフォーカスは止めない
+      const focusTerminal = t.focus;
+      t.focus = () => {};
+      try {
+        t.open(element);
+      } finally {
+        t.focus = focusTerminal;
+      }
+      if (keepTerminalFocus) t.focus();
+      // 隠れている (大きさ 0) 間は合わない。lastSize の大きさのまま送る
       fit.fit();
       term = t;
       termRef.current = t;
@@ -333,7 +338,11 @@ export function GhosttyTerminal({
       });
 
       t.onData(data => send(encodeTtydInput(data)));
-      t.onResize(({ cols, rows }) => send(encodeTtydResize(cols, rows)));
+      lastSize = { cols: t.cols, rows: t.rows };
+      t.onResize(({ cols, rows }) => {
+        lastSize = { cols, rows };
+        send(encodeTtydResize(cols, rows));
+      });
 
       resizeObserver = new ResizeObserver(() => {
         // display:none の間は 0x0 になり、そのまま合わせると端末が潰れる
@@ -368,7 +377,7 @@ export function GhosttyTerminal({
       if (disposed || socket || retryTimer) return;
       if (document.visibilityState !== "visible") return;
       attempt = 0;
-      start();
+      boot();
     };
     // モバイルのスワイプとタップ。ghostty-web の canvas は touchend で入力用の textarea に
     // フォーカスを移す (ソフトキーボードが出る) ので、host の capture で先に受けて止める
@@ -451,17 +460,10 @@ export function GhosttyTerminal({
 
     restartRef.current = () => {
       attempt = 0;
-      start();
+      boot();
     };
 
-    loadGhostty()
-      .then(mod => {
-        ghostty = mod;
-        if (!disposed) start();
-      })
-      .catch(err => {
-        console.error("[ark] Failed to load ghostty-web", err);
-      });
+    boot();
 
     return () => {
       disposed = true;
