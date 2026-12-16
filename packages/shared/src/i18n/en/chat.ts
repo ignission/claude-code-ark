@@ -69,6 +69,8 @@ export const chat: Messages["chat"] = {
     nothingToCopy: "Nothing to copy",
     copyBufferFailed: "Couldn't copy the buffer",
     starting: "Starting the terminal",
+    connectionLost:
+      "Lost the connection to ttyd. Press reload on the terminal bar to reconnect",
   },
   panel: {
     label: "Panel",

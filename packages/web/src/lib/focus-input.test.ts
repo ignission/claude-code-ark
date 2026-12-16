@@ -57,4 +57,20 @@ describe("focusInput", () => {
 
     expect(focusedTarget()).toBe("terminal-window");
   });
+
+  it("ghostty-web 版の端末 (iframeでない要素) にも置く", () => {
+    mount({ terminalOpen: true });
+    const iframe = document.querySelector(
+      'iframe[data-focus-target="terminal"]'
+    );
+    const terminal = document.createElement("div");
+    terminal.dataset.focusTarget = "terminal";
+    terminal.tabIndex = 0;
+    iframe?.replaceWith(terminal);
+    document.getElementById("input")?.focus();
+
+    focusInput(document);
+
+    expect(document.activeElement).toBe(terminal);
+  });
 });

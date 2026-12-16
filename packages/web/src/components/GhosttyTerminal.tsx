@@ -11,7 +11,8 @@
  *   iframe を貼り直していた (`ttyd-reconnect.ts`)。ここでは WebSocket を自分で
  *   持つので、close を受けたら待ってから張り直すだけでよい。張り直しでは
  *   端末を作り直す (ttyd も再接続時に `terminal.reset()` する。tmux が画面を
- *   描き直すので失うものは無い)。tmux に 1 バイトも送らない点は iframe 版と同じ
+ *   描き直すので失うものは無い)。tmux に 1 バイトも送らない点は iframe 版と同じ。
+ *   続けての失敗は上限で止め、再読み込みのボタンか復帰の合図 (visibilitychange など) を待つ
  * - リンク: ファイルパスは公開 API (`registerLinkProvider`) で `ark:open-file` を
  *   投げる。URL は ghostty-web の既定 (Ctrl / Cmd + クリックで新しいタブ) のまま
  * - フォーカス: 端末の要素自体が tabindex を持つので、`focus-input.ts` は
@@ -22,12 +23,25 @@
  * - localhost の URL を Ark の中のブラウザで開く (`ark:open-url`)
  * - 折り返しで 2 行以上にまたがるパスと URL の検出
  * - モバイルのスワイプとタップ (この部品は PC の TerminalPane だけで使う)
+ *
+ * ## 開いたままの端末
+ *
+ * 1 度見えた端末は、隠れても接続と描画のループ (requestAnimationFrame) を持ち続ける。
+ * 見えたことの無いセッションでは何も作らない
  */
 
 import { TERMINAL_BG, TERMINAL_FG } from "@ark/shared";
 import type { FitAddon, ILink, Terminal } from "ghostty-web";
-import { type Ref, useEffect, useImperativeHandle, useRef } from "react";
+import {
+  type Ref,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from "react";
+import { m } from "@/lib/i18n";
 import { findTerminalFileLinks } from "@/lib/terminal-file-links";
+import { readTerminalLine, toCellRange } from "@/lib/terminal-line-text";
 import {
   buildTtydWebSocketUrl,
   decodeTtydMessage,
@@ -37,6 +51,16 @@ import {
   TTYD_SUBPROTOCOL,
   ttydReconnectDelay,
 } from "@/lib/ttyd-protocol";
+
+/** 続けて張り直す回数の上限。超えたら、再読み込みのボタンか復帰の合図を待つ */
+const MAX_RECONNECT_ATTEMPTS = 6;
+
+/**
+ * つながっていたとみなす長さ (ms)。これより早く切れたら続けての失敗に数える。
+ * ttyd はセッションが無くても接続を受け、`tmux attach` がすぐ終わって切れるので、
+ * 「つながった」だけでは数え直さない
+ */
+const STABLE_CONNECTION_MS = 10_000;
 
 type GhosttyModule = typeof import("ghostty-web");
 
@@ -86,6 +110,10 @@ export function GhosttyTerminal({
   const fitRef = useRef<FitAddon | null>(null);
   /** 端末を作り直す。effect の中で差し替える */
   const restartRef = useRef<() => void>(() => {});
+  // 全セッションぶんが display:none で常にマウントされるので、1 度見えるまでは
+  // WASM も接続も作らない
+  const [activated, setActivated] = useState(isVisible);
+  if (isVisible && !activated) setActivated(true);
 
   useImperativeHandle(ref, () => ({
     reconnect: () => restartRef.current(),
@@ -94,7 +122,7 @@ export function GhosttyTerminal({
 
   useEffect(() => {
     const host = containerRef.current;
-    if (!host) return;
+    if (!host || !activated) return;
 
     let disposed = false;
     let socket: WebSocket | null = null;
@@ -134,6 +162,12 @@ export function GhosttyTerminal({
       if (disposed || retryTimer) return;
       // バックグラウンドの間は張り直しても落ちるだけなので、戻ってから張る
       if (document.visibilityState !== "visible" || !navigator.onLine) return;
+      if (attempt >= MAX_RECONNECT_ATTEMPTS) {
+        term?.write(
+          `\r\n\x1b[2m[Ark] ${m.chat.terminal.connectionLost}\x1b[0m\r\n`
+        );
+        return;
+      }
       retryTimer = setTimeout(() => {
         retryTimer = null;
         start();
@@ -141,7 +175,43 @@ export function GhosttyTerminal({
       attempt++;
     };
 
+    /**
+     * `Terminal.open()` は自分にフォーカスを移す (0 ms 後にもう 1 度)。張り直しのたびに
+     * 入力バーなどからフォーカスを奪わないよう、元の場所へ戻す。元が端末自身か、
+     * 端末の現れるのを待っていた窓の枠なら、端末に置いたままにする
+     */
+    const keepFocusOutside = (
+      previous: Element | null,
+      opened: HTMLElement
+    ) => {
+      if (
+        previous instanceof HTMLElement &&
+        (host.contains(previous) ||
+          previous.dataset.focusTarget === "terminal-window")
+      ) {
+        return;
+      }
+      const restore = () => {
+        const active = document.activeElement;
+        if (!(active instanceof HTMLElement) || !opened.contains(active))
+          return;
+        if (
+          previous instanceof HTMLElement &&
+          previous.isConnected &&
+          previous !== document.body
+        ) {
+          previous.focus();
+        } else {
+          active.blur();
+        }
+      };
+      restore();
+      setTimeout(restore, 0);
+    };
+
     const start = () => {
+      // 作り直す前に見る (古い端末を外すと、フォーカスは body へ移ってしまう)
+      const previousFocus = document.activeElement;
       teardown();
       if (disposed || !ghostty) return;
 
@@ -156,11 +226,11 @@ export function GhosttyTerminal({
         fontSize: 14,
         fontFamily: "JetBrains Mono, Menlo, Monaco, monospace",
         theme: { background: TERMINAL_BG, foreground: TERMINAL_FG },
-        scrollback: 10_000,
       });
       const fit = new ghostty.FitAddon();
       t.loadAddon(fit);
       t.open(element);
+      keepFocusOutside(previousFocus, element);
       fit.fit();
       term = t;
       termRef.current = t;
@@ -168,21 +238,30 @@ export function GhosttyTerminal({
 
       t.registerLinkProvider({
         provideLinks(y, callback) {
-          const text = t.buffer.active.getLine(y)?.translateToString(true);
-          if (!text) return callback(undefined);
-          const links: ILink[] = findTerminalFileLinks(text).map(link => ({
-            text: link.path,
-            range: {
-              start: { x: link.start, y },
-              end: { x: link.end - 1, y },
-            },
-            activate: () => {
-              window.postMessage(
-                { type: "ark:open-file", path: link.path, line: link.line },
-                window.location.origin
+          const bufferLine = t.buffer.active.getLine(y);
+          if (!bufferLine) return callback(undefined);
+          const lineText = readTerminalLine(bufferLine);
+          const links: ILink[] = findTerminalFileLinks(lineText.text).map(
+            link => {
+              const { startX, endX } = toCellRange(
+                lineText,
+                link.start,
+                link.end
               );
-            },
-          }));
+              return {
+                text: link.path,
+                range: { start: { x: startX, y }, end: { x: endX, y } },
+                activate: () => {
+                  // 選択のドラッグを終えたクリックでは開かない
+                  if (t.hasSelection()) return;
+                  window.postMessage(
+                    { type: "ark:open-file", path: link.path, line: link.line },
+                    window.location.origin
+                  );
+                },
+              };
+            }
+          );
           callback(links.length > 0 ? links : undefined);
         },
       });
@@ -198,8 +277,9 @@ export function GhosttyTerminal({
 
       const ws = new WebSocket(wsUrl, [TTYD_SUBPROTOCOL]);
       ws.binaryType = "arraybuffer";
+      let openedAt = 0;
       ws.onopen = () => {
-        attempt = 0;
+        openedAt = Date.now();
         ws.send(encodeTtydHandshake(t.cols, t.rows));
       };
       ws.onmessage = event => {
@@ -209,6 +289,9 @@ export function GhosttyTerminal({
       ws.onclose = () => {
         if (socket !== ws) return;
         socket = null;
+        if (openedAt > 0 && Date.now() - openedAt >= STABLE_CONNECTION_MS) {
+          attempt = 0;
+        }
         scheduleRetry();
       };
       socket = ws;
@@ -247,7 +330,7 @@ export function GhosttyTerminal({
       restartRef.current = () => {};
       teardown();
     };
-  }, [sessionId]);
+  }, [sessionId, activated]);
 
   // 隠れていた間に窓の大きさが変わっていたら、出たときに合わせ直す
   useEffect(() => {
