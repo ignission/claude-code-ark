@@ -116,6 +116,46 @@ vi.mock("../hooks/useTtydReconnect", () => ({
   useTtydReconnect: () => undefined,
 }));
 
+const rendererDoubles = vi.hoisted(() => ({
+  iframe: true,
+  reconnect: vi.fn(),
+}));
+
+// 既存の窓の開閉などは iframe 版で確かめる (ghostty-web は jsdom に canvas が無く描けない)
+vi.mock("@/lib/terminal-renderer", () => ({
+  prefersIframeTerminal: () => rendererDoubles.iframe,
+}));
+
+vi.mock("./GhosttyTerminal", async () => {
+  const { useImperativeHandle } = await import("react");
+  return {
+    GhosttyTerminal: ({
+      ref,
+      sessionId,
+      isVisible,
+      touch,
+    }: {
+      ref?: import("react").Ref<{ reconnect: () => void; focus: () => void }>;
+      sessionId: string;
+      isVisible: boolean;
+      touch?: boolean;
+    }) => {
+      useImperativeHandle(ref, () => ({
+        reconnect: rendererDoubles.reconnect,
+        focus: () => {},
+      }));
+      return (
+        <div
+          data-testid="ghostty-terminal"
+          data-session={sessionId}
+          data-visible={String(isVisible)}
+          data-touch={String(Boolean(touch))}
+        />
+      );
+    },
+  };
+});
+
 const voiceDoubles = vi.hoisted(() => ({
   supported: false,
   enter: vi.fn(),
@@ -313,6 +353,8 @@ function openDropdown(trigger: Element | null | undefined): void {
 beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   localStorage.clear();
+  rendererDoubles.iframe = true;
+  rendererDoubles.reconnect.mockClear();
   testDoubles.splitChatPane.mockClear();
   testDoubles.viewerTabBarRender.mockClear();
   voiceDoubles.supported = false;
@@ -1582,5 +1624,37 @@ describe("MobileSessionView の画面末尾の更新と再描画", () => {
 
     expect(first).not.toHaveBeenCalled();
     expect(second).toHaveBeenCalledWith("Escape");
+  });
+});
+
+describe("MobileSessionView の端末 (ghostty-web 版)", () => {
+  it("iframe を置かず、タッチ操作つきの端末を置く。窓を開くまでは見えていない扱い", () => {
+    rendererDoubles.iframe = false;
+    const container = mount(<MobileSessionView {...makeProps()} />);
+
+    expect(container.querySelector("iframe")).toBeNull();
+    const terminal = container.querySelector(
+      '[data-testid="ghostty-terminal"]'
+    );
+    expect(terminal?.getAttribute("data-touch")).toBe("true");
+    expect(terminal?.getAttribute("data-visible")).toBe("false");
+
+    openTerminalWindow();
+
+    expect(
+      container
+        .querySelector('[data-testid="ghostty-terminal"]')
+        ?.getAttribute("data-visible")
+    ).toBe("true");
+  });
+
+  it("再読み込みのボタンは、端末に張り直させる", () => {
+    rendererDoubles.iframe = false;
+    const container = mount(<MobileSessionView {...makeProps()} />);
+    openTerminalWindow();
+
+    click(container.querySelector('button[aria-label="端末を再読み込み"]'));
+
+    expect(rendererDoubles.reconnect).toHaveBeenCalledTimes(1);
   });
 });

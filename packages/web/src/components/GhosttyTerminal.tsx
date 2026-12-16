@@ -17,12 +17,15 @@
  *   投げる。URL は ghostty-web の既定 (Ctrl / Cmd + クリックで新しいタブ) のまま
  * - フォーカス: 端末の要素自体が tabindex を持つので、`focus-input.ts` は
  *   要素の `focus()` を呼ぶだけでよい
+ * - ホイール: tmux がマウスの報告を求めている間は、ホイールを報告に変えて送る
+ *   (`terminal-wheel.ts`。ghostty-web のままだと ↑ / ↓ キーになる)
+ * - モバイル (`touch`): スワイプをホイールと同じ道でスクロールにし、タップでリンクを開く。
+ *   タップで端末にフォーカスを移さない (ソフトキーボードを出さない。入力は下の入力欄で行う)
  *
  * ## まだ持たないもの (iframe 版との差)
  *
  * - localhost の URL を Ark の中のブラウザで開く (`ark:open-url`)
  * - 折り返しで 2 行以上にまたがるパスと URL の検出
- * - モバイルのスワイプとタップ (この部品は PC の TerminalPane だけで使う)
  *
  * ## 開いたままの端末
  *
@@ -42,6 +45,11 @@ import {
 import { m } from "@/lib/i18n";
 import { findTerminalFileLinks } from "@/lib/terminal-file-links";
 import { readTerminalLine, toCellRange } from "@/lib/terminal-line-text";
+import {
+  createWheelAccumulator,
+  encodeSgrWheel,
+  wheelDeltaPixels,
+} from "@/lib/terminal-wheel";
 import {
   buildTtydWebSocketUrl,
   decodeTtydMessage,
@@ -98,12 +106,18 @@ interface GhosttyTerminalProps {
    * 大きさの合わせ直しを止め、出たときに合わせ直す
    */
   isVisible: boolean;
+  /** モバイル。スワイプでスクロールし、タップでリンクを開き、タップでフォーカスを取らない */
+  touch?: boolean;
 }
+
+/** タップとみなす指の移動の上限 (px) */
+const TAP_SLOP_PX = 10;
 
 export function GhosttyTerminal({
   ref,
   sessionId,
   isVisible,
+  touch = false,
 }: GhosttyTerminalProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
@@ -209,6 +223,40 @@ export function GhosttyTerminal({
       setTimeout(restore, 0);
     };
 
+    const wheel = createWheelAccumulator();
+    let lineRemainder = 0;
+    /**
+     * スクロールする (px、下へ = 新しい方へが正)。tmux がマウスの報告を求めていれば
+     * 報告として送り、通常の画面なら端末自身の履歴を動かす
+     */
+    const scrollBy = (deltaY: number, clientX: number, clientY: number) => {
+      const t = term;
+      if (!t || !element) return;
+      const metrics = t.renderer?.getMetrics();
+      const cellWidth = metrics?.width || 8;
+      const lineHeight = metrics?.height || 17;
+      if (t.hasMouseTracking()) {
+        const report = wheel.add(deltaY);
+        if (!report) return;
+        const rect = element.getBoundingClientRect();
+        const column = Math.floor((clientX - rect.left) / cellWidth) + 1;
+        const row = Math.floor((clientY - rect.top) / lineHeight) + 1;
+        send(
+          encodeTtydInput(
+            encodeSgrWheel(report.direction, column, row).repeat(report.count)
+          )
+        );
+        return;
+      }
+      if (t.wasmTerm?.isAlternateScreen()) return;
+      lineRemainder += deltaY / lineHeight;
+      const lines = Math.trunc(lineRemainder);
+      if (lines !== 0) {
+        lineRemainder -= lines;
+        t.scrollLines(lines);
+      }
+    };
+
     const start = () => {
       // 作り直す前に見る (古い端末を外すと、フォーカスは body へ移ってしまう)
       const previousFocus = document.activeElement;
@@ -266,6 +314,17 @@ export function GhosttyTerminal({
         },
       });
 
+      t.attachCustomWheelEventHandler(event => {
+        if (!t.hasMouseTracking()) return false;
+        const lineHeight = t.renderer?.getMetrics().height ?? 17;
+        scrollBy(
+          wheelDeltaPixels(event, lineHeight, t.rows),
+          event.clientX,
+          event.clientY
+        );
+        return true;
+      });
+
       t.onData(data => send(encodeTtydInput(data)));
       t.onResize(({ cols, rows }) => send(encodeTtydResize(cols, rows)));
 
@@ -304,6 +363,76 @@ export function GhosttyTerminal({
       attempt = 0;
       start();
     };
+    // モバイルのスワイプとタップ。ghostty-web の canvas は touchend で入力用の textarea に
+    // フォーカスを移す (ソフトキーボードが出る) ので、host の capture で先に受けて止める
+    let touchStart: {
+      x: number;
+      y: number;
+      lastY: number;
+      moved: boolean;
+    } | null = null;
+    const handleTouchStart = (event: TouchEvent) => {
+      const point = event.touches[0];
+      if (event.touches.length !== 1 || !point) {
+        touchStart = null;
+        return;
+      }
+      touchStart = {
+        x: point.clientX,
+        y: point.clientY,
+        lastY: point.clientY,
+        moved: false,
+      };
+    };
+    const handleTouchMove = (event: TouchEvent) => {
+      const point = event.touches[0];
+      if (!touchStart || !point) return;
+      event.preventDefault();
+      if (
+        Math.hypot(point.clientX - touchStart.x, point.clientY - touchStart.y) >
+        TAP_SLOP_PX
+      ) {
+        touchStart.moved = true;
+      }
+      // 指を上へ動かしたら新しい方へ (内容が指についてくる向き)
+      scrollBy(touchStart.lastY - point.clientY, point.clientX, point.clientY);
+      touchStart.lastY = point.clientY;
+    };
+    const handleTouchEnd = (event: TouchEvent) => {
+      event.stopPropagation();
+      // 合成のマウスイベント (mousedown でのフォーカス) も出させない
+      event.preventDefault();
+      const began = touchStart;
+      touchStart = null;
+      const point = event.changedTouches[0];
+      const canvas = element?.querySelector("canvas");
+      if (!began || began.moved || !point || !canvas) return;
+      // タップはクリックとして ghostty-web に渡し、その位置のリンクを開かせる。
+      // URL の既定のリンクは Ctrl / Cmd が要るので付ける
+      canvas.dispatchEvent(
+        new MouseEvent("click", {
+          bubbles: true,
+          clientX: point.clientX,
+          clientY: point.clientY,
+          ctrlKey: true,
+        })
+      );
+    };
+    if (touch) {
+      host.addEventListener("touchstart", handleTouchStart, {
+        capture: true,
+        passive: true,
+      });
+      host.addEventListener("touchmove", handleTouchMove, {
+        capture: true,
+        passive: false,
+      });
+      host.addEventListener("touchend", handleTouchEnd, {
+        capture: true,
+        passive: false,
+      });
+    }
+
     document.addEventListener("visibilitychange", handleWake);
     window.addEventListener("pageshow", handleWake);
     window.addEventListener("online", handleWake);
@@ -324,18 +453,28 @@ export function GhosttyTerminal({
 
     return () => {
       disposed = true;
+      host.removeEventListener("touchstart", handleTouchStart, true);
+      host.removeEventListener("touchmove", handleTouchMove, true);
+      host.removeEventListener("touchend", handleTouchEnd, true);
       document.removeEventListener("visibilitychange", handleWake);
       window.removeEventListener("pageshow", handleWake);
       window.removeEventListener("online", handleWake);
       restartRef.current = () => {};
       teardown();
     };
-  }, [sessionId, activated]);
+  }, [sessionId, activated, touch]);
 
   // 隠れていた間に窓の大きさが変わっていたら、出たときに合わせ直す
   useEffect(() => {
     if (isVisible) fitRef.current?.fit();
   }, [isVisible]);
 
-  return <div ref={containerRef} className="h-full w-full" />;
+  return (
+    <div
+      ref={containerRef}
+      className="h-full w-full"
+      // モバイルではスワイプを自分でスクロールに変えるので、ブラウザのパンとズームを止める
+      style={touch ? { touchAction: "none" } : undefined}
+    />
+  );
 }

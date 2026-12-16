@@ -120,6 +120,7 @@ import {
   type StatusTone,
   TONE_CLASSES,
 } from "@/lib/status-tone";
+import { prefersIframeTerminal } from "@/lib/terminal-renderer";
 import { cn } from "@/lib/utils";
 import {
   CONVERSATION_MAP_REL_PATH,
@@ -146,6 +147,7 @@ import {
 import { DiagramPane, type DiagramPaneProps } from "./DiagramPane";
 import { FileViewerPane } from "./FileViewerPane";
 import { FloatingTerminal } from "./FloatingTerminal";
+import { GhosttyTerminal, type GhosttyTerminalHandle } from "./GhosttyTerminal";
 import { HtmlViewerPane } from "./HtmlViewerPane";
 import { MessageShortcutManagerDialog } from "./MessageShortcutManagerDialog";
 import { MobileQuickActionRow } from "./MobileQuickActionRow";
@@ -285,6 +287,9 @@ export function MobileSessionView({
   const { height: viewportHeight, isKeyboardVisible } = useVisualViewport();
   const [inputValue, setInputValue] = useState("");
   const [iframeKey, setIframeKey] = useState(0);
+  // 端末の描き方。既定は ghostty-web、localStorage で ttyd の iframe に戻せる
+  const [isIframe] = useState(prefersIframeTerminal);
+  const ghosttyRef = useRef<GhosttyTerminalHandle>(null);
   // 表示モード (会話 / 図)。既定は会話。最後の選択を永続化。
   const [viewMode, setViewMode] =
     useState<MobileSessionViewMode>(readSavedViewMode);
@@ -516,8 +521,12 @@ export function MobileSessionView({
 
   // iframeリロード
   const handleReloadIframe = useCallback(() => {
+    if (!isIframe) {
+      ghosttyRef.current?.reconnect();
+      return;
+    }
     setIframeKey(prev => prev + 1);
-  }, []);
+  }, [isIframe]);
 
   // 受け取ったFileをpendingFilesへ追加（画像/非画像共通）
   // 部分失敗の場合でもエラーを握りつぶさず、まとめて表示する
@@ -667,8 +676,11 @@ export function MobileSessionView({
   // バックグラウンド復帰で ttyd の WebSocket が落ちると端末は
   // "Press ⏎ to Reconnect" のまま固まる。窓を開いて見えているターミナルに限って検出し、
   // iframe を貼り直して復帰させる（共通フック）。
+  const isTerminalShown =
+    isActive && terminalOpen && activeTabType === "terminal";
+  // ghostty-web 版は WebSocket を自分で持ち、切れたら自分で張り直す
   useTtydReconnect(iframeRef, iframeKey, {
-    isVisible: isActive && terminalOpen && activeTabType === "terminal",
+    isVisible: isIframe && isTerminalShown,
     onReload: handleReloadIframe,
   });
 
@@ -759,7 +771,14 @@ export function MobileSessionView({
             backgroundColor: TERMINAL_BG,
           }}
         >
-          {session.ttydUrl || session.ttydPort ? (
+          {(session.ttydUrl || session.ttydPort) && !isIframe ? (
+            <GhosttyTerminal
+              ref={ghosttyRef}
+              sessionId={session.id}
+              isVisible={isTerminalShown}
+              touch
+            />
+          ) : session.ttydUrl || session.ttydPort ? (
             <iframe
               key={iframeKey}
               ref={iframeRef}
@@ -1010,6 +1029,8 @@ export function MobileSessionView({
       session.ttydPort,
       iframeKey,
       ttydIframeSrc,
+      isIframe,
+      isTerminalShown,
       worktree?.branch,
       pendingFiles,
       isSending,
