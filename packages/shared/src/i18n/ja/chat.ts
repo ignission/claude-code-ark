@@ -72,6 +72,9 @@ export const chat = {
     resize: "左右の幅を調整",
     tabBoard: "図",
     tabFiles: "ファイル",
+    map: "地図",
+    mapHide: "地図を隠す",
+    mapShow: "地図を出す",
   },
   viewer: {
     diagram: "図",

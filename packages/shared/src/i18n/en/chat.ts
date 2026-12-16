@@ -78,6 +78,9 @@ export const chat: Messages["chat"] = {
     resize: "Resize panes",
     tabBoard: "Board",
     tabFiles: "Files",
+    map: "Map",
+    mapHide: "Hide the map",
+    mapShow: "Show the map",
   },
   viewer: {
     diagram: "Board",

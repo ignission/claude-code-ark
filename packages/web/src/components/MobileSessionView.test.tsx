@@ -37,6 +37,8 @@ interface ObservedChatProps {
   onOpenTerminal?: () => void;
   onActiveAuqChange?: (auq: ActiveAuq | null) => void;
   onEventsChange?: (events: unknown[], hasSnapshot: boolean) => void;
+  hideLog?: boolean;
+  logReplacement?: ReactNode;
   ref?: Ref<SplitChatPaneHandle>;
 }
 
@@ -46,6 +48,14 @@ const testDoubles = vi.hoisted(() => ({
   viewerTabBarRender: vi.fn(),
   chatOpenFilePicker: vi.fn(),
   chatPasteImage: vi.fn(),
+  /** いまの会話の地図があるか (useConversationMap の返り値) */
+  conversationMap: false,
+}));
+
+vi.mock("../hooks/useConversationMap", () => ({
+  CONVERSATION_MAP_REL_PATH: ".claude/diagrams/conversation-map.diagram.html",
+  conversationStartOf: () => null,
+  useConversationMap: () => testDoubles.conversationMap,
 }));
 
 const toastDoubles = vi.hoisted(() => ({
@@ -68,7 +78,15 @@ vi.mock("./SplitChatPane", async () => {
         openFilePicker: testDoubles.chatOpenFilePicker,
         pasteImage: testDoubles.chatPasteImage,
       }));
-      return <div data-testid="chat-pane">{props.composerAccessory}</div>;
+      return (
+        <div
+          data-testid="chat-pane"
+          data-hide-log={props.hideLog ? "" : undefined}
+        >
+          {props.logReplacement}
+          {props.composerAccessory}
+        </div>
+      );
     },
   };
 });
@@ -316,15 +334,14 @@ afterEach(() => {
 });
 
 describe("mobile session view mode", () => {
-  it("chat / board / todo を正規化し、保存済みの terminal と不正値は chat として読む", () => {
+  it("chat / board を正規化し、保存済みの terminal と不正値は chat、todo は board として読む", () => {
     expect(MOBILE_SESSION_VIEW_MODES.map(option => option.value)).toEqual([
       "chat",
       "board",
-      "todo",
     ]);
     expect(normalizeMobileSessionViewMode("chat")).toBe("chat");
-    expect(normalizeMobileSessionViewMode("todo")).toBe("todo");
-    expect(readSavedViewMode({ getItem: () => "todo" })).toBe("todo");
+    expect(normalizeMobileSessionViewMode("todo")).toBe("board");
+    expect(readSavedViewMode({ getItem: () => "todo" })).toBe("board");
     expect(normalizeMobileSessionViewMode("terminal")).toBe("chat");
     expect(normalizeMobileSessionViewMode("board")).toBe("board");
     expect(normalizeMobileSessionViewMode("unknown")).toBe("chat");
@@ -394,7 +411,7 @@ describe("mobile session view mode", () => {
     expect(shouldOpenTerminalForViewerOpen(3, 3)).toBe(false);
   });
 
-  it("現在モードが分かる3択のセグメントを、絵文字を使わずに表示する。「端末」は無い", () => {
+  it("現在モードが分かる2択のセグメントを、絵文字を使わずに表示する。「端末」と「TODO」は無い", () => {
     const markup = renderToStaticMarkup(
       createElement(MobileSessionViewModeToggle, {
         value: "board",
@@ -402,11 +419,12 @@ describe("mobile session view mode", () => {
       })
     );
 
-    expect(markup.match(/<button/g)).toHaveLength(3);
-    for (const label of ["会話", "図", "TODO"]) {
+    expect(markup.match(/<button/g)).toHaveLength(2);
+    for (const label of ["会話", "図"]) {
       expect(markup).toContain(`aria-label="${label}"`);
     }
     expect(markup).not.toContain('aria-label="端末"');
+    expect(markup).not.toContain('aria-label="TODO"');
     expect(markup).toMatch(
       /aria-label="図"[^>]*aria-pressed="true"|aria-pressed="true"[^>]*aria-label="図"/
     );
@@ -426,6 +444,33 @@ describe("mobile session view mode", () => {
     expect(markup).toContain("lucide-workflow");
     expect(markup).not.toContain("lucide-square-terminal");
     expect(markup).not.toMatch(/lucide-message-circle|lucide-shapes\b/);
+  });
+});
+
+describe("MobileSessionView の会話の地図", () => {
+  afterEach(() => {
+    testDoubles.conversationMap = false;
+  });
+
+  it("地図が無ければ、会話モードは履歴を出す", () => {
+    const container = mount(<MobileSessionView {...makeProps()} />);
+    const chat = container.querySelector('[data-testid="chat-pane"]');
+    expect(chat?.hasAttribute("data-hide-log")).toBe(false);
+    expect(
+      container.querySelector('[data-testid="conversation-map"]')
+    ).toBeNull();
+  });
+
+  it("いまの会話の地図があれば、会話モードの履歴の代わりに地図を出す", () => {
+    testDoubles.conversationMap = true;
+    const container = mount(<MobileSessionView {...makeProps()} />);
+    const chat = container.querySelector('[data-testid="chat-pane"]');
+    expect(chat?.hasAttribute("data-hide-log")).toBe(true);
+    expect(
+      chat?.querySelector(
+        '[data-testid="conversation-map"] [data-testid="diagram-pane"]'
+      )
+    ).not.toBeNull();
   });
 });
 
@@ -638,8 +683,8 @@ describe("MobileSessionView の下部バー", () => {
     const bar = board?.querySelector('[data-testid="mobile-board-bar"]');
 
     expect(bar?.hasAttribute("data-mobile-bottom-bar")).toBe(true);
-    // セグメント3つ + 1タップ操作 (アップロードできないので添付と画像は出ない)
-    expect(bar?.querySelectorAll("button")).toHaveLength(5);
+    // セグメント2つ + 1タップ操作 (アップロードできないので添付と画像は出ない)
+    expect(bar?.querySelectorAll("button")).toHaveLength(4);
     expect(
       bar
         ?.querySelector('button[aria-label="図"]')
@@ -648,27 +693,15 @@ describe("MobileSessionView の下部バー", () => {
     expect(board?.lastElementChild).toBe(bar);
   });
 
-  it("TODOモードは todoPane を本文に出し、セグメントだけのバーを下に置く", () => {
+  it("以前のTODOモードの保存値は、図モードとして開く", () => {
     localStorage.setItem(STORAGE_KEY_MOBILE_VIEW, "todo");
-    const container = mount(
-      <MobileSessionView
-        {...makeProps()}
-        todoPane={<div data-testid="todo-pane-stub" />}
-      />
-    );
-    const todo = container.querySelector('[data-testid="mobile-view-todo"]');
-    const bar = todo?.querySelector('[data-testid="mobile-todo-bar"]');
-
+    const container = mount(<MobileSessionView {...makeProps()} />);
     expect(
-      todo?.querySelector('[data-testid="todo-pane-stub"]')
-    ).not.toBeNull();
-    expect(bar?.querySelectorAll("button")).toHaveLength(3);
+      container.querySelector('[data-testid="mobile-view-board"]')?.className
+    ).not.toBe("hidden");
     expect(
-      bar
-        ?.querySelector('button[aria-label="TODO"]')
-        ?.getAttribute("aria-pressed")
-    ).toBe("true");
-    expect(todo?.lastElementChild).toBe(bar);
+      container.querySelector('[data-testid="mobile-view-todo"]')
+    ).toBeNull();
   });
 });
 
@@ -785,9 +818,9 @@ describe("MobileSessionView の端末の窓", () => {
     ).not.toBe("hidden");
   });
 
-  it("会話モードへの要求が来たら、TODOモードからでも窓を閉じて会話モードを見せる", () => {
-    localStorage.setItem(STORAGE_KEY_MOBILE_VIEW, "todo");
-    const props = makeProps({ todoPane: <div data-testid="todo-pane-stub" /> });
+  it("会話モードへの要求が来たら、図モードからでも窓を閉じて会話モードを見せる", () => {
+    localStorage.setItem(STORAGE_KEY_MOBILE_VIEW, "board");
+    const props = makeProps();
     const container = mount(<MobileSessionView {...props} />);
     const { root } = mountedRoots.at(-1) as { root: Root };
     openTerminalWindow();
@@ -806,16 +839,16 @@ describe("MobileSessionView の端末の窓", () => {
       container.querySelector('[data-testid="mobile-view-chat"]')?.className
     ).not.toBe("hidden");
     expect(
-      container.querySelector('[data-testid="mobile-view-todo"]')?.className
+      container.querySelector('[data-testid="mobile-view-board"]')?.className
     ).toBe("hidden");
     expect(localStorage.getItem(STORAGE_KEY_MOBILE_VIEW)).toBe("chat");
   });
 
   it("別のセッション宛ての会話モードへの要求では切り替えない", () => {
-    localStorage.setItem(STORAGE_KEY_MOBILE_VIEW, "todo");
+    localStorage.setItem(STORAGE_KEY_MOBILE_VIEW, "board");
     const container = mount(
       <MobileSessionView
-        {...makeProps({ todoPane: <div data-testid="todo-pane-stub" /> })}
+        {...makeProps()}
         chatViewRequest={{ sessionId: "other", sequence: 1 }}
       />
     );
@@ -962,24 +995,6 @@ describe("MobileSessionView の端末の窓", () => {
     click(container.querySelector('button[aria-label="端末を閉じる"]'));
     expect(covered.hasAttribute("inert")).toBe(false);
     expect(document.activeElement).toBe(opener);
-  });
-
-  it("窓を開くと、TODOモードの本文と下部バーも操作を受けない", () => {
-    localStorage.setItem(STORAGE_KEY_MOBILE_VIEW, "todo");
-    const container = mount(
-      <MobileSessionView
-        {...makeProps()}
-        todoPane={<div data-testid="todo-pane-stub" />}
-      />
-    );
-    const todo = container.querySelector(
-      '[data-testid="mobile-view-todo"]'
-    ) as HTMLElement;
-    expect(todo.closest("[inert]")).toBeNull();
-
-    openTerminalWindow();
-    expect(todo.closest("[inert]")).not.toBeNull();
-    expect(terminalWindowOf(container).closest("[inert]")).toBeNull();
   });
 
   it("開いている間にもう一度開く合図が来ても、閉じたときの戻り先は最初の要素のまま", () => {
@@ -1504,7 +1519,10 @@ describe("MobileSessionView の音声モード", () => {
 
   it("会話ビューのイベント列を音声モードへ渡す", () => {
     mount(<MobileSessionView {...makeProps()} />);
-    expect(latestChatProps().onEventsChange).toBe(voiceDoubles.pushEvents);
+    // 会話の地図の時刻も同じ列から取るので、包んだ関数を経由して渡す
+    const events = [{ kind: "user-input" }];
+    act(() => latestChatProps().onEventsChange?.(events, true));
+    expect(voiceDoubles.pushEvents).toHaveBeenCalledWith(events, true);
   });
 });
 

@@ -4,6 +4,7 @@ import type { ManagedSession, SlashCommandInfo } from "@ark/shared";
 import { act, type ComponentProps, createRef, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getBoardNextActions } from "@/lib/board-next-actions-store";
 import { requestChatDraft, takeChatDraft } from "@/lib/chat-draft-store";
 import { SplitChatPane, type SplitChatPaneHandle } from "./SplitChatPane";
 
@@ -180,6 +181,54 @@ afterEach(() => {
   // navigator.clipboard を Object.defineProperty で差し替えるテストがあるので、
   // 他のテストへ漏れないよう毎回外す
   Reflect.deleteProperty(navigator, "clipboard");
+});
+
+describe("SplitChatPane: 次の一手", () => {
+  const snapshot = () => ({
+    sessionId: "s1",
+    lines: [
+      line({
+        type: "user",
+        uuid: "u1",
+        message: { role: "user", content: "直して" },
+      }),
+      line({
+        type: "assistant",
+        uuid: "a1",
+        message: {
+          role: "assistant",
+          content: [
+            {
+              type: "tool_use",
+              id: "n1",
+              name: "mcp__ark-board__next_actions",
+              input: { actions: [{ label: "CIを見る", prompt: "CIを見て" }] },
+            },
+          ],
+        },
+      }),
+      line({
+        type: "user",
+        uuid: "r1",
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "n1", content: "ok" }],
+        },
+      }),
+    ],
+  });
+
+  it("地図を出している間 (hideLog) は入力欄の上に出さず、地図へ渡すのは続ける", () => {
+    const { container, emitServer, rerender } = renderChat({
+      bridgeStatus: "IDLE",
+    });
+    act(() => emitServer("session:jsonl-snapshot", snapshot()));
+    const bar = () => container.querySelector('[data-testid="next-actions"]');
+    expect(bar()).not.toBeNull();
+    rerender({ bridgeStatus: "IDLE", hideLog: true });
+    expect(bar()).toBeNull();
+    expect(getBoardNextActions("s1")?.actions[0]?.label).toBe("CIを見る");
+  });
 });
 
 describe("SplitChatPane: システムからの通知", () => {
@@ -803,6 +852,40 @@ describe("SplitChatPane: 作業中の表示", () => {
     expect(indicator(working.container)?.textContent).toContain(
       "作業しています"
     );
+  });
+
+  it("履歴を隠している間 (地図を出している間) も、入力欄の上に1つだけ出す", () => {
+    const { container } = renderChat({ bridgeStatus: "TOOL", hideLog: true });
+    expect(
+      container.querySelector('[data-testid="chat-log"]')?.className
+    ).toContain("hidden");
+    const all = container.querySelectorAll(
+      '[data-testid="chat-working-indicator"]'
+    );
+    expect(all).toHaveLength(1);
+    expect(all[0]?.textContent).toContain("作業しています");
+    expect(
+      container.querySelector('textarea[aria-label="メッセージ"]')
+    ).not.toBeNull();
+  });
+
+  it("モバイルで履歴を隠すと、履歴の場所に代わりの要素 (地図) を出す", () => {
+    const { container } = renderChat({
+      layout: "mobile",
+      hideLog: true,
+      logReplacement: <div data-testid="map-stub" />,
+    });
+    expect(
+      container.querySelector('[data-testid="chat-log"]')?.className
+    ).toContain("hidden");
+    expect(
+      container.querySelector(
+        '[data-testid="chat-log-replacement"] [data-testid="map-stub"]'
+      )
+    ).not.toBeNull();
+    expect(
+      container.querySelector('textarea[aria-label="メッセージ"]')
+    ).not.toBeNull();
   });
 
   it("入力待ち・待機・停止・問題・状態未着では出さない", () => {

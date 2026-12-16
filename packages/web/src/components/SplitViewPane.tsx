@@ -1,7 +1,13 @@
 /**
  * SplitViewPane - PC用セッションビュー (上部バー + 会話 + 右の作業エリア + 端末の窓)
  *
- * 左のパネルは会話 (SplitChatPane) だけを出す。端末 (ttyd) は左のパネルの中には置かず、
+ * 左のパネルは会話 (SplitChatPane) を出す。いまの会話の地図 (Claude が毎ターン描き直す
+ * `conversation-map.diagram.html`) があれば、会話の履歴を隠して地図を出し、その下に入力欄まわり
+ * (質問のカード、作業中の表示、端末の帯、入力欄) だけを置く。会話の現在地を地図で見て、
+ * 全文が要るときは端末で読む。地図かどうかの決まりは
+ * useConversationMap.ts、上部バーの「地図」で隠せる。モバイルは MobileSessionView.tsx の
+ * 会話モードで同じ形にする。
+ * 端末 (ttyd) は左のパネルの中には置かず、
  * セッションの画面全体に重ねる窓 (FloatingTerminal) の中に置く。
  * - 端末への入口は、会話の入力欄の上の帯 (画面末尾を覗く帯。SplitChatPane が描く)。
  *   帯を押すと窓が開く。窓の枠と閉じ方の決まりは FloatingTerminal.tsx にある
@@ -44,7 +50,7 @@
  * - 「Git」の中身も呼び出し側が `gitPane` で渡す。マウントの扱いは「ファイル」と同じ
  *   (初めて見せるまでマウントせず、見せたあとは hidden で残す)。
  *   自動で「Git」へ替えることは無い
- * - 「TODO」の中身も呼び出し側が `todoPane` で渡す。選んでいる間だけマウントする
+ * - TODOのタブは持たない。分岐TODOは「図」の上で見せ、未完了の件数を「図」のタブに出す
  * - ピーク: 図のコードリンクを踏むと、タブは替えずに「図」の本体を左右に割り、
  *   図の横へコードを出す。中身は呼び出し側が `peek` で渡す。作業エリアを閉じても
  *   外さない (未保存の編集を保つ)
@@ -71,7 +77,7 @@ import type {
   SpecialKey,
   Worktree,
 } from "@ark/shared";
-import { Copy, Keyboard, RefreshCw, X } from "lucide-react";
+import { Copy, Keyboard, Map as MapIcon, RefreshCw, X } from "lucide-react";
 import {
   type KeyboardEvent,
   type ReactNode,
@@ -85,8 +91,14 @@ import type { Socket } from "socket.io-client";
 import { useOpenTerminalOnAuq } from "@/hooks/useOpenTerminalOnAuq";
 import { m } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
+import {
+  CONVERSATION_MAP_REL_PATH,
+  conversationStartOf,
+  useConversationMap,
+} from "../hooks/useConversationMap";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { focusInput } from "../lib/focus-input";
+import type { JsonlParsedEvent } from "../lib/jsonl-event-parser";
 import {
   inputBarToggleLabel,
   resolveSessionHeaderLabels,
@@ -117,7 +129,7 @@ const STORAGE_KEY_LEFT_WIDTH = "ark-split-left-width";
 const STORAGE_KEY_SHOW_WORK_AREA = "ark-split-show-board";
 const STORAGE_KEY_RIGHT_TAB = "ark-split-right-tab";
 
-type RightTab = "board" | "files" | "git" | "todo";
+type RightTab = "board" | "files" | "git";
 
 const RIGHT_TABS: readonly {
   value: RightTab;
@@ -127,7 +139,6 @@ const RIGHT_TABS: readonly {
   { value: "board", label: m.chat.panel.tabBoard, icon: VIEW_MODE_ICONS.board },
   { value: "files", label: m.chat.panel.tabFiles, icon: VIEW_MODE_ICONS.files },
   { value: "git", label: "Git", icon: VIEW_MODE_ICONS.git },
-  { value: "todo", label: "TODO", icon: VIEW_MODE_ICONS.todo },
 ];
 
 /** 上部バーの1タップ操作と `…`、端末の窓の操作に共通の見た目 (32px・角丸・押すと紙色) */
@@ -194,9 +205,10 @@ interface SplitViewPaneProps {
    * 「ファイル」と同じく、1 度見せたら見えていない間もマウントしたまま
    */
   gitPane?: (visible: boolean) => ReactNode;
-  /** 「TODO」の中身。選んでいる間だけマウントする */
-  todoPane?: (visible: boolean) => ReactNode;
-  /** 未完了の件数。タブの横に出す (0 なら出さない) */
+  /**
+   * 未完了の分岐TODOの件数。「図」のタブの横に出す (0 なら出さない)。
+   * TODOはタブで一覧にせず、図の上で見せる (board-todo.ts)
+   */
   todoOpenCount?: number;
   /** live なファイルオープンのたびに増える数。増えたら作業エリアを開いて「ファイル」へ替える */
   fileOpenSeq?: number;
@@ -231,9 +243,8 @@ function readSavedFlag(key: string): boolean {
 function readSavedRightTab(): RightTab {
   try {
     const saved = localStorage.getItem(STORAGE_KEY_RIGHT_TAB);
-    return saved === "files" || saved === "git" || saved === "todo"
-      ? saved
-      : "board";
+    // 以前の「TODO」のタブの保存値は、TODOを見せる「図」として読む
+    return saved === "files" || saved === "git" ? saved : "board";
   } catch {
     return "board";
   }
@@ -308,8 +319,7 @@ export function SplitViewPane(props: SplitViewPaneProps) {
     tab =>
       tab.value === "board" ||
       (tab.value === "files" && hasFilePane) ||
-      (tab.value === "git" && hasGitPane) ||
-      (tab.value === "todo" && props.todoPane !== undefined)
+      (tab.value === "git" && hasGitPane)
   );
   const rightTab: RightTab = rightTabs.some(t => t.value === savedRightTab)
     ? savedRightTab
@@ -463,6 +473,23 @@ export function SplitViewPane(props: SplitViewPaneProps) {
       </button>
     ),
   };
+
+  // 会話の地図。読み込んだ会話の最初の行の時刻より後に書かれた地図だけを出す
+  const [conversationStartMs, setConversationStartMs] = useState<number | null>(
+    null
+  );
+  const handleChatEvents = useCallback((events: JsonlParsedEvent[]) => {
+    setConversationStartMs(conversationStartOf(events));
+  }, []);
+  const conversationMap = useConversationMap({
+    socket: props.socket,
+    isConnected: props.isConnected,
+    worktreePath: props.session.worktreePath,
+    listDiagrams: props.listDiagrams,
+    conversationStartMs,
+  });
+  const [mapHidden, setMapHidden] = useState(false);
+  const showConversationMap = conversationMap && !mapHidden;
 
   const labels = resolveSessionHeaderLabels({
     displayName: props.displayName,
@@ -675,6 +702,27 @@ export function SplitViewPane(props: SplitViewPaneProps) {
               />
             </div>
             <div className="flex max-w-full flex-none flex-wrap min-w-0 items-center justify-end gap-1">
+              {conversationMap && (
+                <button
+                  type="button"
+                  onClick={() => setMapHidden(hidden => !hidden)}
+                  aria-label={m.chat.panel.map}
+                  aria-pressed={showConversationMap}
+                  title={
+                    showConversationMap
+                      ? m.chat.panel.mapHide
+                      : m.chat.panel.mapShow
+                  }
+                  className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-[13px] font-medium transition-colors ${
+                    showConversationMap
+                      ? "bg-muted text-foreground"
+                      : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                  }`}
+                >
+                  <MapIcon className="size-4.5" aria-hidden="true" />
+                  <span className="@max-2xl:sr-only">{m.chat.panel.map}</span>
+                </button>
+              )}
               <MessageShortcutQuickButton
                 shortcuts={props.messageShortcuts}
                 onSendMessage={props.onSendMessage}
@@ -706,10 +754,38 @@ export function SplitViewPane(props: SplitViewPaneProps) {
             </div>
           </header>
 
+          {/* 会話の地図。チャットの上に置き、チャットはその下に縮める */}
+          {showConversationMap && (
+            <div
+              data-testid="conversation-map"
+              className="flex min-h-40 flex-1 flex-col border-b border-border"
+            >
+              <DiagramPane
+                embedded
+                socket={props.socket}
+                isConnected={props.isConnected}
+                listDiagrams={props.listDiagrams}
+                deleteDiagram={props.deleteDiagram}
+                sessionId={props.session.id}
+                worktreePath={props.session.worktreePath}
+                relPath={CONVERSATION_MAP_REL_PATH}
+                onSelectDiagram={props.onSelectDiagram}
+              />
+            </div>
+          )}
           {/* 会話: JSONL tail のチャットビュー。入力欄 / 端末の帯 / AUQ カード /
-              slash 補完 / ファイルアップロード / busy・AWAITING 表示を内包する */}
-          <div className="min-h-0 flex-1 overflow-hidden">
+              slash 補完 / ファイルアップロード / busy・AWAITING 表示を内包する。
+              地図を出している間は履歴を隠し、入力欄まわりだけを地図の下に置く */}
+          <div
+            className={
+              showConversationMap
+                ? "flex max-h-[70%] min-h-0 shrink-0 flex-col overflow-hidden"
+                : "min-h-0 flex-1 overflow-hidden"
+            }
+          >
             <SplitChatPane
+              hideLog={showConversationMap}
+              onEventsChange={handleChatEvents}
               socket={props.socket}
               session={props.session}
               isActive={props.isActive}
@@ -784,7 +860,7 @@ export function SplitViewPane(props: SplitViewPaneProps) {
                       >
                         <tab.icon className="size-4" aria-hidden="true" />
                         <span>{tab.label}</span>
-                        {tab.value === "todo" &&
+                        {tab.value === "board" &&
                           (props.todoOpenCount ?? 0) > 0 && (
                             <span className="rounded-sm bg-muted px-1.5 font-mono text-[11px] leading-4 text-muted-foreground tabular-nums">
                               {props.todoOpenCount}
@@ -877,18 +953,6 @@ export function SplitViewPane(props: SplitViewPaneProps) {
                   )}
                 >
                   {props.gitPane(gitPaneVisible)}
-                </div>
-              )}
-
-              {/* TODO。軽いので選んでいる間だけマウントする */}
-              {props.todoPane && rightTab === "todo" && (
-                <div
-                  role="tabpanel"
-                  id={rightPanelDomId("todo")}
-                  aria-labelledby={rightTabDomId("todo")}
-                  className="min-h-0 flex-1 overflow-hidden"
-                >
-                  {props.todoPane(showWorkArea && props.isActive)}
                 </div>
               )}
             </div>

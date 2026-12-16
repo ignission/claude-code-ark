@@ -33,7 +33,6 @@ import {
 import { SessionTabBar, type SessionTabItem } from "@/components/SessionTabBar";
 import { SidebarMainLayout } from "@/components/SidebarMainLayout";
 import { SplitViewPane } from "@/components/SplitViewPane";
-import { TodoPane } from "@/components/TodoPane";
 import { UpdateBanner } from "@/components/UpdateBanner";
 import { Button } from "@/components/ui/button";
 import {
@@ -66,6 +65,10 @@ import {
   usePageAttended,
   withoutAttended,
 } from "@/lib/attending-session";
+import {
+  BoardTodoContext,
+  type BoardTodoContextValue,
+} from "@/lib/board-todo-context";
 import { requestChatDraft } from "@/lib/chat-draft-store";
 import {
   findHomeSession,
@@ -325,7 +328,8 @@ export default function Dashboard() {
   }, [sessions, worktreeDisplayNames, worktrees]);
 
   // 分岐TODO。全セッションぶんを 1 回だけ購読し、各ペインへ配る
-  const todos = useTodos(socket);
+  // 図から押したTODOの操作の失敗は、図の中では見せられないのでトーストで出す
+  const todos = useTodos(socket, toast.error);
 
   // TODO の見出しの表示名。セッションがあればサイドバーと同じ出所 (sessionLabels)、
   // セッションを止めただけで worktree が残っていれば自分で付けた名前かブランチ名。
@@ -784,19 +788,6 @@ export default function Dashboard() {
     return counts;
   }, [sessions, todos.openCountByWorktree]);
 
-  // TODO の見出しから、その worktree のセッションをサイドバーで選んだときと同じ操作で開く
-  const openWorktreeSession = useCallback(
-    (worktreePath: string) => {
-      for (const session of sessions.values()) {
-        if (session.worktreePath === worktreePath) {
-          handleSelectSession(session.id);
-          return;
-        }
-      }
-    },
-    [sessions, handleSelectSession]
-  );
-
   // セッションがある worktree だけ、TODO の見出しから開ける
   const canOpenWorktreeSession = useCallback(
     (worktreePath: string) =>
@@ -1037,7 +1028,7 @@ export default function Dashboard() {
     }
   };
 
-  // TODOから始めたセッションがある行を完了にする (TodoPane で確認済み)。
+  // TODOから始めたセッションがある行を完了にする (図の上で押され、DiagramPane で確認済み)。
   // TODOを完了にしてから、始めた先のセッションを消す (worktreeはサーバーの session:stop が消す)。
   // 完了にできなければ始めた先は残す (TODOが未完了のまま始めた先だけが消えないように)
   const handleFinishStartedTodo = async (
@@ -1207,8 +1198,23 @@ export default function Dashboard() {
     removeRepo(path);
   };
 
+  // ボードの図に描かれたTODOへ付けるボタンの操作
+  const boardTodos: BoardTodoContextValue = {
+    todos: todos.todos,
+    loaded: todos.loaded,
+    setDone: todos.setDone,
+    remove: todos.remove,
+    finishStarted: handleFinishStartedTodo,
+    openStarted: openStartedTodoSession,
+    startHere: handleStartTodoHere,
+    startInNewWorktree: handleStartTodoInNewWorktree,
+    canStartInNewWorktree: canStartTodoInNewWorktree,
+    worktreeLabel: worktreeLabelOf,
+    canOpenWorktree: canOpenWorktreeSession,
+  };
+
   return (
-    <>
+    <BoardTodoContext.Provider value={boardTodos}>
       {/* F8: 更新通知バナー (Electron 経由のみ。ブラウザ版では何もレンダリングしない) */}
       <UpdateBanner />
       {isMobile ? (
@@ -1264,23 +1270,6 @@ export default function Dashboard() {
           sessionPrStatuses={sessionPrStatuses}
           sessionUnseenDone={listedUnseenDone}
           sessionTodoCounts={sessionTodoCounts}
-          renderTodoPane={(session, openWorktree) => (
-            <TodoPane
-              todos={todos.todos}
-              worktreePath={session.worktreePath}
-              error={todos.error}
-              onSetDone={todos.setDone}
-              onFinishStarted={handleFinishStartedTodo}
-              onRemove={todos.remove}
-              worktreeLabel={worktreeLabelOf}
-              onOpenWorktree={openWorktree}
-              canOpenWorktree={canOpenWorktreeSession}
-              onOpenStarted={openStartedTodoSession}
-              onStartHere={handleStartTodoHere}
-              onStartInNewWorktree={handleStartTodoInNewWorktree}
-              canStartInNewWorktree={canStartTodoInNewWorktree}
-            />
-          )}
           worktreeDisplayNames={worktreeDisplayNames}
           onSetWorktreeDisplayName={setWorktreeDisplayName}
           onCreateWorktreeForRepo={handleCreateWorktreeForRepo}
@@ -1533,23 +1522,6 @@ export default function Dashboard() {
                             isActive={visible}
                           />
                         )}
-                        todoPane={() => (
-                          <TodoPane
-                            todos={todos.todos}
-                            worktreePath={session.worktreePath}
-                            error={todos.error}
-                            onSetDone={todos.setDone}
-                            onFinishStarted={handleFinishStartedTodo}
-                            onRemove={todos.remove}
-                            worktreeLabel={worktreeLabelOf}
-                            onOpenWorktree={openWorktreeSession}
-                            canOpenWorktree={canOpenWorktreeSession}
-                            onOpenStarted={openStartedTodoSession}
-                            onStartHere={handleStartTodoHere}
-                            onStartInNewWorktree={handleStartTodoInNewWorktree}
-                            canStartInNewWorktree={canStartTodoInNewWorktree}
-                          />
-                        )}
                         todoOpenCount={
                           todos.openCountByWorktree.get(session.worktreePath) ??
                           0
@@ -1778,6 +1750,6 @@ export default function Dashboard() {
         onOpenChange={setShowAboutDialog}
         metrics={hostMetrics}
       />
-    </>
+    </BoardTodoContext.Provider>
   );
 }

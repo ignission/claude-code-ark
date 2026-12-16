@@ -56,6 +56,7 @@ import path from "node:path";
 import {
   boardSessionStartHookCommand,
   writeBoardSessionStartHookFile,
+  writeBoardTurnReminderHookFile,
 } from "./board-session-start-hook.js";
 import { db } from "./database.js";
 import { getDataDir } from "./paths.js";
@@ -268,6 +269,20 @@ export class AuqHookBridge {
         { hooks: [{ type: "command", command: statusCommand }] },
       ];
     }
+    // 毎ターンの会話の地図の念押し (board-session-start-hook.ts の冒頭)。状態の hook と違い、
+    // 標準出力を会話に足すためのもの
+    const turnReminderHookPath = writeBoardTurnReminderHookFile(dataDir);
+    hooks.UserPromptSubmit = [
+      ...(hooks.UserPromptSubmit ?? []),
+      {
+        hooks: [
+          {
+            type: "command",
+            command: boardSessionStartHookCommand(turnReminderHookPath),
+          },
+        ],
+      },
+    ];
     const settings = { hooks };
     fs.writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, {
       mode: 0o600,

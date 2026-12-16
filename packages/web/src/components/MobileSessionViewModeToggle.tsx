@@ -15,7 +15,6 @@ export const MOBILE_SESSION_VIEW_MODES: readonly SegmentOption<MobileSessionView
       label: m.mobile.viewMode.board,
       icon: VIEW_MODE_ICONS.board,
     },
-    { value: "todo", label: "TODO", icon: VIEW_MODE_ICONS.todo },
   ];
 
 interface MobileSessionViewModeToggleProps {
@@ -24,7 +23,7 @@ interface MobileSessionViewModeToggleProps {
   className?: string;
 }
 
-/** モバイルの下部バーの上段に置く「会話 / 図 / TODO」。端末はモードではなく、会話の帯から窓で開く */
+/** モバイルの下部バーの上段に置く「会話 / 図」。端末はモードではなく、会話の帯から窓で開く */
 export function MobileSessionViewModeToggle({
   value,
   onChange,

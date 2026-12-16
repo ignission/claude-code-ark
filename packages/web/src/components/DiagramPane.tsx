@@ -8,12 +8,22 @@
  *
  * ツールバーの「画像としてコピー」は、図の中の層に図の全体を画像にさせ、親が
  * クリップボードへ書く (書き方は board-copy-image.ts)。
+ *
+ * 図に `data-ark-todo` で描かれた分岐TODOには、図の中の層がボタンを付ける。何を押せるかは
+ * board-todo.ts で決めて port で送り、押された操作は Dashboard が渡す操作 (board-todo-context.ts) で行う。
+ * 操作の id は図の中から来るので、この worktree のTODOでなければ何もしない。
+ * 図を見せていない (図が無い、選んでいない、読めない) 間は層が動かないので、未完了のTODOを
+ * 親が同じボタンで並べる (BoardTodoList.tsx)。TODOのタブは無いので、ここで出さないと見えなくなる。
+ *
+ * 図の `data-ark-next` には、入力欄の上にいま出ている次の一手を層が並べる。中身と押したときの
+ * 送り方は入力欄 (SplitChatPane.tsx) が board-next-actions-store.ts に置いたもの。
  */
 import type {
   ClientToServerEvents,
   DiagramDeleteResponse,
   DiagramListItem,
   ServerToClientEvents,
+  Todo,
 } from "@ark/shared";
 import type { CSSProperties, RefObject } from "react";
 import {
@@ -22,15 +32,33 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import type { Socket } from "socket.io-client";
 import { toast } from "sonner";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import {
   copyImageToClipboard,
   diagramImageFileName,
   pngDataUrlToBlob,
   readDiagramCopyMessage,
 } from "@/lib/board-copy-image";
+import {
+  boardNextActionsMessage,
+  getBoardNextActions,
+  isBoardNextPickMessage,
+  readBoardNextPick,
+  subscribeBoardNextActions,
+} from "@/lib/board-next-actions-store";
 import {
   buildSketchDraft,
   EMPTY_SKETCH,
@@ -40,7 +68,17 @@ import {
   sketchLabels,
   uploadSketch,
 } from "@/lib/board-sketch";
+import {
+  boardTodoStartedPath,
+  buildBoardTodoItems,
+  readBoardTodoActionMessage,
+} from "@/lib/board-todo";
+import {
+  type BoardTodoContextValue,
+  useBoardTodos,
+} from "@/lib/board-todo-context";
 import { requestChatDraft } from "@/lib/chat-draft-store";
+import { subscribeDiagram } from "@/lib/diagram-subscriptions";
 import { m } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 import {
@@ -49,6 +87,7 @@ import {
   joinDeleteMessages,
   shouldRefreshDiagramList,
 } from "../lib/diagram-delete-state";
+import { BoardTodoList } from "./BoardTodoList";
 import {
   DiagramImageZoom,
   type DiagramZoomedImage,
@@ -60,6 +99,30 @@ type TypedSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
 
 /** 層が画像を返すまで待つ上限。長い図でも数秒で返る */
 const COPY_IMAGE_TIMEOUT_MS = 20_000;
+
+/** 始めた先ごと完了にする前の確認を待っているTODO */
+interface BoardTodoFinishTarget {
+  todo: Todo;
+  path: string;
+  label: string;
+}
+
+/** 図の中の層へ送る、この worktree のTODOの状態 */
+function boardTodoMessage(
+  boardTodos: BoardTodoContextValue,
+  worktreePath: string
+) {
+  return {
+    type: "ark:diagram-todos",
+    trayTitle: m.todo.boardTray,
+    items: buildBoardTodoItems(boardTodos.todos, worktreePath, {
+      worktreeLabel: boardTodos.worktreeLabel,
+      canOpenWorktree: boardTodos.canOpenWorktree,
+      canStartHere: true,
+      canStartInNewWorktree: boardTodos.canStartInNewWorktree,
+    }),
+  };
+}
 
 interface PendingCopy {
   /** 層へ送った番号。返ってきた画像がこの頼みへの返事かを見分ける */
@@ -88,6 +151,11 @@ export interface DiagramPaneProps {
   ) => Promise<DiagramDeleteResponse>;
   /** 未接続時は null。null の間は診断購読をスキップする */
   socket: TypedSocket | null;
+  /**
+   * 会話の上に地図として埋め込む。図の切り替え・削除・画像のコピーの列と、図が無いときの
+   * 案内やTODOの一覧を出さず、図そのものだけを見せる (図が読めない間は何も出さない)
+   */
+  embedded?: boolean;
 }
 
 /** ピンチの層 (diagram-pinch-layer.ts) が port 経由で送ってくるピンチ */
@@ -419,6 +487,7 @@ export function DiagramPane({
   listDiagrams,
   deleteDiagram,
   onSelectDiagram,
+  embedded = false,
 }: DiagramPaneProps) {
   const [html, setHtml] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -464,6 +533,86 @@ export function DiagramPane({
   // port の受け口は iframe のロード時に作るので、いまの図と接続は ref で渡す
   const targetRef = useRef({ socket, sessionId, worktreePath, relPath });
   targetRef.current = { socket, sessionId, worktreePath, relPath };
+  // 図に描かれたTODOの一覧と操作。port の受け口から最新のものを読むため ref にも置く
+  const boardTodos = useBoardTodos();
+  const boardTodosRef = useRef(boardTodos);
+  boardTodosRef.current = boardTodos;
+  // 最後に層へ送ったTODOの状態。同じものを送り直さない (port を張り替えたら空に戻す)
+  const sentTodoStateRef = useRef<string | null>(null);
+  const [todoFinishTarget, setTodoFinishTarget] =
+    useState<BoardTodoFinishTarget | null>(null);
+
+  const sendTodoState = useCallback(() => {
+    const port = portRef.current;
+    const todos = boardTodosRef.current;
+    // 読めるまでの空の一覧を送ると、層が図のTODOの行を「消えた」として隠す
+    if (!port || !todos?.loaded) return;
+    const message = boardTodoMessage(todos, targetRef.current.worktreePath);
+    const json = JSON.stringify(message);
+    if (json === sentTodoStateRef.current) return;
+    sentTodoStateRef.current = json;
+    port.postMessage(message);
+  }, []);
+
+  // TODOが変わったら (完了・削除・始めた先のセッションの出入り)、図の印をすぐ付け替える
+  useEffect(() => {
+    if (boardTodos) sendTodoState();
+  }, [boardTodos, sendTodoState]);
+
+  // 入力欄にいま出ている次の一手。変わったら図の層へ送り直す
+  const nextActions = useSyncExternalStore(
+    subscribeBoardNextActions,
+    () => getBoardNextActions(sessionId),
+    // サーバー描画 (テスト) では入力欄が無いので、次の一手も無い
+    () => null
+  );
+  const sendNextActions = useCallback(() => {
+    portRef.current?.postMessage(
+      boardNextActionsMessage(getBoardNextActions(targetRef.current.sessionId))
+    );
+  }, []);
+  useEffect(() => {
+    portRef.current?.postMessage(boardNextActionsMessage(nextActions));
+  }, [nextActions]);
+
+  const handleBoardTodoAction = useCallback((id: string, action: string) => {
+    const todos = boardTodosRef.current;
+    if (!todos) return;
+    const todo = todos.todos.find(
+      item =>
+        item.id === id && item.worktreePath === targetRef.current.worktreePath
+    );
+    if (!todo) return;
+    switch (action) {
+      case "done": {
+        const path = boardTodoStartedPath(todo, todos);
+        const label = path === null ? null : todos.worktreeLabel(path);
+        if (path !== null && label !== null) {
+          setTodoFinishTarget({ todo, path, label });
+        } else {
+          todos.setDone(todo.id, true);
+        }
+        return;
+      }
+      case "undone":
+        todos.setDone(todo.id, false);
+        return;
+      case "here":
+        todos.startHere(todo);
+        return;
+      case "new":
+        todos.startInNewWorktree(todo);
+        return;
+      case "open": {
+        const path = boardTodoStartedPath(todo, todos);
+        if (path !== null) todos.openStarted(path);
+        return;
+      }
+      case "remove":
+        todos.remove(todo.id);
+        return;
+    }
+  }, []);
 
   const load = useCallback(async () => {
     if (!relPath) return;
@@ -572,7 +721,8 @@ export function DiagramPane({
   // 古い購読を解除してから新しい購読を張る。アンマウント時も同様に解除する。
   useEffect(() => {
     if (!socket || !isConnected || !relPath) return;
-    socket.emit("diagram:subscribe", { worktreePath, relPath });
+    // 同じ図を会話の上の地図でも見ているので、購読は数えて張る
+    const release = subscribeDiagram(socket, worktreePath, relPath);
     const onUpdated = (data: { worktreePath: string; relPath: string }) => {
       if (data.worktreePath === worktreePath && data.relPath === relPath) {
         void load();
@@ -582,7 +732,7 @@ export function DiagramPane({
     socket.on("diagram:updated", onUpdated);
     return () => {
       socket.off("diagram:updated", onUpdated);
-      socket.emit("diagram:unsubscribe", { worktreePath, relPath });
+      release();
     };
   }, [socket, isConnected, worktreePath, relPath, load]);
 
@@ -693,6 +843,17 @@ export function DiagramPane({
         ) {
           return;
         }
+        if (isBoardNextPickMessage(event.data)) {
+          const current = getBoardNextActions(targetRef.current.sessionId);
+          const action = readBoardNextPick(event.data, current);
+          if (action) current?.pick(action);
+          return;
+        }
+        const todoAction = readBoardTodoActionMessage(event.data);
+        if (todoAction) {
+          handleBoardTodoAction(todoAction.id, todoAction.action);
+          return;
+        }
         const scroll = readDiagramScrollMessage(event.data);
         if (scroll) {
           scrollPositionRef.current = scroll;
@@ -781,6 +942,10 @@ export function DiagramPane({
           ...sketchRef.current,
         });
       }
+      // 図に描かれたTODOの状態。新しい port には、前に送ったものも送り直す
+      sentTodoStateRef.current = null;
+      sendTodoState();
+      sendNextActions();
       // 同じ図の読み直しなら、見ていた場所へ戻す
       if (scrollPositionRef.current) {
         channel.port1.postMessage({
@@ -789,7 +954,7 @@ export function DiagramPane({
         });
       }
     },
-    [html, settleCopy]
+    [html, settleCopy, handleBoardTodoAction, sendTodoState, sendNextActions]
   );
 
   // await を挟まずにクリップボードへ書き始める (Safari はクリックから切れると拒む)
@@ -815,31 +980,41 @@ export function DiagramPane({
     );
   }, [relPath, settleCopy]);
 
+  // 図を見せていない間は図の中の層が動かないので、TODOは親が同じボタンで並べる
+  const fallbackTodos = boardTodos ? (
+    <BoardTodoList
+      items={boardTodoMessage(boardTodos, worktreePath).items}
+      onAction={handleBoardTodoAction}
+    />
+  ) : null;
+
   return (
     <div ref={rootRef} className="relative flex h-full flex-col">
       {zoomedImage && (
         <DiagramImageZoom image={zoomedImage} onClose={closeZoomedImage} />
       )}
-      <DiagramSwitcher
-        diagrams={diagrams}
-        currentRelPath={relPath}
-        openKey={openKey}
-        onSelect={selectedRelPath =>
-          onSelectDiagram(selectedRelPath, worktreePath)
-        }
-        listLoading={listLoading}
-        listError={listError}
-        onRetry={() => setListRefreshKey(key => key + 1)}
-        onDelete={handleDelete}
-        isConnected={isConnected}
-        isDeleting={isDeleting}
-        notice={deleteMessage}
-        onCopyImage={
-          relPath && html !== null && !error ? handleCopyImage : undefined
-        }
-        copyingImage={copyingImage}
-      />
-      {deleteMessage && (
+      {!embedded && (
+        <DiagramSwitcher
+          diagrams={diagrams}
+          currentRelPath={relPath}
+          openKey={openKey}
+          onSelect={selectedRelPath =>
+            onSelectDiagram(selectedRelPath, worktreePath)
+          }
+          listLoading={listLoading}
+          listError={listError}
+          onRetry={() => setListRefreshKey(key => key + 1)}
+          onDelete={handleDelete}
+          isConnected={isConnected}
+          isDeleting={isDeleting}
+          notice={deleteMessage}
+          onCopyImage={
+            relPath && html !== null && !error ? handleCopyImage : undefined
+          }
+          copyingImage={copyingImage}
+        />
+      )}
+      {!embedded && deleteMessage && (
         <div
           className="shrink-0 whitespace-pre-line border-b border-destructive/20 bg-destructive/10 px-3 py-2 text-xs text-destructive"
           role="status"
@@ -848,13 +1023,15 @@ export function DiagramPane({
         </div>
       )}
       <div className="relative min-h-0 flex-1">
-        {!relPath ? (
-          <div className="flex h-full items-center justify-center p-4 text-sm text-muted-foreground">
+        {embedded && (!relPath || error || html === null) ? null : !relPath ? (
+          <div className="flex h-full flex-col items-center justify-center gap-4 overflow-y-auto p-4 text-sm text-muted-foreground">
             {getDiagramEmptyState(diagrams.length)}
+            {fallbackTodos}
           </div>
         ) : error ? (
-          <div className="flex h-full items-center justify-center p-4 text-sm text-destructive">
+          <div className="flex h-full flex-col items-center justify-center gap-4 overflow-y-auto p-4 text-sm text-destructive">
             {error}
+            {fallbackTodos}
           </div>
         ) : html === null ? (
           <div className="flex h-full items-center justify-center p-4 text-sm text-muted-foreground">
@@ -872,6 +1049,44 @@ export function DiagramPane({
           </div>
         )}
       </div>
+      <AlertDialog
+        open={todoFinishTarget !== null}
+        onOpenChange={open => {
+          if (!open) setTodoFinishTarget(null);
+        }}
+      >
+        <AlertDialogContent className="w-[calc(100%-2rem)] max-w-md mx-auto">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {m.todo.finishStartedConfirmTitle}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {todoFinishTarget
+                ? m.todo.finishStartedConfirm(todoFinishTarget.label)
+                : ""}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter className="flex-col gap-2 sm:flex-row">
+            <AlertDialogCancel className="h-12 md:h-10">
+              {m.common.cancel}
+            </AlertDialogCancel>
+            <AlertDialogAction
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90 h-12 md:h-10"
+              onClick={() => {
+                if (todoFinishTarget) {
+                  boardTodosRef.current?.finishStarted(
+                    todoFinishTarget.todo,
+                    todoFinishTarget.path
+                  );
+                }
+                setTodoFinishTarget(null);
+              }}
+            >
+              {m.todo.finishStartedConfirmAction}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

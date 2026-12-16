@@ -2,7 +2,7 @@
  * MobileSessionView - モバイル用セッション詳細画面
  *
  * ヘッダー (戻る・主ラベル・ブランチ・状態チップ・操作メニュー) と、その直下の状態の帯、
- * 「会話 / 図 / TODO」の本文と下部バー、それらに重ねる端末の窓で組む。
+ * 「会話 / 図」の本文と下部バー、それらに重ねる端末の窓で組む。
  * 2つのモードの本文はマウントしたまま `display` で切り替える (図のiframeを張り直さない)。
  *
  * 端末はモードではない。会話の入力欄の上の帯 (画面末尾) を押すと、この画面の全面に
@@ -43,6 +43,9 @@
  *
  * 音声モード (iPhone) は会話モードの1タップ操作から入る。状態は useVoiceMode、画面は
  * VoiceModeOverlay。JSONL の購読は増やさず、会話ビューのイベント列を onEventsChange で受け取る。
+ *
+ * いまの会話の地図があれば、会話モードの履歴の代わりに地図を出す (PCと同じ形。地図かどうかの
+ * 決まりは useConversationMap.ts)。浮かぶ入力欄まわりはそのまま残し、全文は端末で読む。
  */
 
 import {
@@ -106,6 +109,7 @@ import type { ActiveAuq } from "@/lib/ask-user-question-state";
 import { readClipboardImages } from "@/lib/clipboard-images";
 import { FLOATING_BAR_BOTTOM } from "@/lib/floating-composer";
 import { m } from "@/lib/i18n";
+import type { JsonlParsedEvent } from "@/lib/jsonl-event-parser";
 import {
   deleteSessionDescription,
   resolveSessionHeaderLabels,
@@ -117,6 +121,11 @@ import {
   TONE_CLASSES,
 } from "@/lib/status-tone";
 import { cn } from "@/lib/utils";
+import {
+  CONVERSATION_MAP_REL_PATH,
+  conversationStartOf,
+  useConversationMap,
+} from "../hooks/useConversationMap";
 import { fileToBase64, validateFile } from "../hooks/useFileUpload";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useTerminalLinkInjection } from "../hooks/useTerminalLinkInjection";
@@ -169,8 +178,6 @@ interface PendingFile {
 }
 
 export interface MobileSessionViewProps extends MobileDiagramPaneProps {
-  /** 「TODO」モードの本文 (TodoPane)。無ければ空の本文 */
-  todoPane?: ReactNode;
   /** 会話ビュー（SplitChatPane）の JSONL 購読・AUQ 受信に使う */
   socket: TypedSocket | null;
   /** この詳細が現在表示中か。会話ビューの購読を表示中に限定する */
@@ -266,7 +273,6 @@ export function MobileSessionView({
   listDiagrams,
   deleteDiagram,
   onSelectDiagram,
-  todoPane,
 }: MobileSessionViewProps) {
   // 親は描画のたびに関数を作り直して渡してくる。端末の窓の中身 (メモ化した要素) が
   // そのたびに作り直されないよう、同一性の変わらない関数で包んでから使う
@@ -279,7 +285,7 @@ export function MobileSessionView({
   const { height: viewportHeight, isKeyboardVisible } = useVisualViewport();
   const [inputValue, setInputValue] = useState("");
   const [iframeKey, setIframeKey] = useState(0);
-  // 表示モード (会話 / 図 / TODO)。既定は会話。最後の選択を永続化。
+  // 表示モード (会話 / 図)。既定は会話。最後の選択を永続化。
   const [viewMode, setViewMode] =
     useState<MobileSessionViewMode>(readSavedViewMode);
   // 端末の窓の開閉。保存せず、この詳細が表示中でなくなったら閉じる
@@ -424,13 +430,32 @@ export function MobileSessionView({
     onSendMessage,
     onDiagnostic: emitVoiceDiagnostic,
   });
+  // 会話の地図。会話の最初の行の時刻は、会話ビューのイベント列から取る (購読は増やさない)
+  const [conversationStartMs, setConversationStartMs] = useState<number | null>(
+    null
+  );
+  const pushVoiceEvents = voice.pushEvents;
+  const handleChatEvents = useCallback(
+    (events: JsonlParsedEvent[], hasSnapshot: boolean) => {
+      pushVoiceEvents(events, hasSnapshot);
+      setConversationStartMs(conversationStartOf(events));
+    },
+    [pushVoiceEvents]
+  );
+  const showConversationMap = useConversationMap({
+    socket,
+    isConnected,
+    worktreePath: session.worktreePath,
+    listDiagrams,
+    conversationStartMs,
+  });
   const statusStrip = resolveStatusStrip({
     bridgeStatus,
     hasActiveAuq,
     isConnected,
     viewMode,
   });
-  // 下部バーの上段に置く「会話 / 図 / TODO」。2つのモードの本文はマウントしたまま
+  // 下部バーの上段に置く「会話 / 図」。2つのモードの本文はマウントしたまま
   // `display` で切り替えるので、同じ要素を各モードのバーに置く (表示されるのは1つだけ)。
   // 角丸は会話モードのガラスバー (28px角丸・内側の余白8px) と同心になるよう丸くする
   const viewModeSegment = (
@@ -1171,9 +1196,30 @@ export function MobileSessionView({
             onUploadFile={onUploadFile}
             onOpenTerminal={openTerminal}
             onActiveAuqChange={handleActiveAuqChange}
-            onEventsChange={voice.pushEvents}
+            onEventsChange={handleChatEvents}
             layout="mobile"
             composerAccessory={bottomBarTop}
+            hideLog={showConversationMap}
+            logReplacement={
+              showConversationMap ? (
+                <div
+                  data-testid="conversation-map"
+                  className="flex min-h-0 flex-1 flex-col"
+                >
+                  <DiagramPane
+                    embedded
+                    socket={socket}
+                    isConnected={isConnected}
+                    listDiagrams={listDiagrams}
+                    deleteDiagram={deleteDiagram}
+                    sessionId={session.id}
+                    worktreePath={session.worktreePath}
+                    relPath={CONVERSATION_MAP_REL_PATH}
+                    onSelectDiagram={onSelectDiagram}
+                  />
+                </div>
+              ) : undefined
+            }
           />
         </div>
 
@@ -1208,26 +1254,6 @@ export function MobileSessionView({
             style={{ paddingBottom: FLOATING_BAR_BOTTOM }}
           >
             {bottomBarTop}
-          </div>
-        </div>
-
-        {/* TODOモード: 本文は一覧だけ。下部バーは表示モードのセグメントだけ置く */}
-        <div
-          data-testid="mobile-view-todo"
-          className={
-            viewMode === "todo" ? "flex-1 flex flex-col min-h-0" : "hidden"
-          }
-        >
-          <div className="flex min-h-0 flex-1 flex-col">
-            {viewMode === "todo" && todoPane}
-          </div>
-          <div
-            data-testid="mobile-todo-bar"
-            data-mobile-bottom-bar=""
-            className="shrink-0 border-t border-border bg-card px-3 pt-2"
-            style={{ paddingBottom: FLOATING_BAR_BOTTOM }}
-          >
-            {viewModeSegment}
           </div>
         </div>
       </div>

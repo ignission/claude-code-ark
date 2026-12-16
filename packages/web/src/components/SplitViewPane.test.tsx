@@ -17,6 +17,7 @@ interface ObservedChatProps {
   awaitingText?: string;
   liveTail?: string;
   onOpenTerminal?: () => void;
+  hideLog?: boolean;
 }
 
 /** SplitViewPane が読みも書きもしない保存キー (値が残っていても無視する) */
@@ -26,6 +27,14 @@ const testDoubles = vi.hoisted(() => ({
   splitChatPane: vi.fn(),
   /** TerminalPane が描画のたびに呼ぶフック。描画の回数を数えるのに使う */
   terminalPaneRender: vi.fn(),
+  /** いまの会話の地図があるか (useConversationMap の返り値) */
+  conversationMap: false,
+}));
+
+vi.mock("../hooks/useConversationMap", () => ({
+  CONVERSATION_MAP_REL_PATH: ".claude/diagrams/conversation-map.diagram.html",
+  conversationStartOf: () => null,
+  useConversationMap: () => testDoubles.conversationMap,
 }));
 
 vi.mock("./SplitChatPane", () => ({
@@ -33,7 +42,10 @@ vi.mock("./SplitChatPane", () => ({
     testDoubles.splitChatPane(props);
     // 帯 (端末を開くボタン) と入力欄だけを持つ代役
     return (
-      <div data-testid={`chat-${props.session.id}`}>
+      <div
+        data-testid={`chat-${props.session.id}`}
+        data-hide-log={props.hideLog ? "" : undefined}
+      >
         <button
           type="button"
           aria-label="端末を開く"
@@ -1095,6 +1107,21 @@ describe("PC 右の作業エリア (図 / ファイル)", () => {
     expect(diagramEl(container)).toBeNull();
   });
 
+  it("以前の「TODO」のタブの保存値は「図」として開き、TODOのタブは出さない", () => {
+    localStorage.setItem("ark-split-show-board", "1");
+    localStorage.setItem("ark-split-right-tab", "todo");
+    const container = mount(
+      paneSection(makeSession("wa-todo"), true, { filePane })
+    );
+    expect(selectedTab(container)).toBe("図");
+    expect(
+      Array.from(container.querySelectorAll('[role="tab"]')).map(
+        el => el.textContent
+      )
+    ).toEqual(["図", "ファイル"]);
+    expect(isHidden(diagramEl(container))).toBe(false);
+  });
+
   it("filePane が無ければ「ファイル」のタブを出さず、保存値が files でも図を見せる", () => {
     localStorage.setItem("ark-split-show-board", "1");
     localStorage.setItem("ark-split-right-tab", "files");
@@ -1614,5 +1641,45 @@ describe("PC 画面末尾の更新と再描画", () => {
 
     expect(first).not.toHaveBeenCalled();
     expect(second).toHaveBeenCalledWith("y");
+  });
+});
+
+describe("PC 会話の地図", () => {
+  afterEach(() => {
+    testDoubles.conversationMap = false;
+  });
+
+  it("いまの会話の地図が無ければ、会話だけを出し、地図のボタンも出さない", () => {
+    const session = makeSession("map-none");
+    const container = mount(paneSection(session, true));
+    expect(
+      container.querySelector('[data-testid="conversation-map"]')
+    ).toBeNull();
+    expect(container.querySelector('button[aria-label="地図"]')).toBeNull();
+    expect(
+      container.querySelector('[data-testid="chat-map-none"]')
+    ).not.toBeNull();
+  });
+
+  it("地図があれば履歴の代わりに出し、上部バーの「地図」で隠すと履歴に戻す", () => {
+    testDoubles.conversationMap = true;
+    const session = makeSession("map-on");
+    const container = mount(paneSection(session, true));
+    const map = container.querySelector('[data-testid="conversation-map"]');
+    expect(map?.querySelector('[data-testid="diagram-pane"]')).not.toBeNull();
+    // 地図を出している間は、会話の履歴を隠して入力欄まわりだけにする
+    const chat = () => container.querySelector('[data-testid="chat-map-on"]');
+    expect(chat()?.hasAttribute("data-hide-log")).toBe(true);
+    const toggle = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="地図"]'
+    );
+    expect(toggle?.getAttribute("aria-pressed")).toBe("true");
+    act(() => toggle?.click());
+    expect(
+      container.querySelector('[data-testid="conversation-map"]')
+    ).toBeNull();
+    expect(toggle?.getAttribute("aria-pressed")).toBe("false");
+    expect(chat()).not.toBeNull();
+    expect(chat()?.hasAttribute("data-hide-log")).toBe(false);
   });
 });

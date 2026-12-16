@@ -87,6 +87,7 @@ import { useRepoMentions } from "@/hooks/useRepoMentions";
 import { useSessionJsonl } from "@/hooks/useSessionJsonl";
 import { useSlashCommands } from "@/hooks/useSlashCommands";
 import { type ActiveAuq, parseAuqInput } from "@/lib/ask-user-question-state";
+import { setBoardNextActions } from "@/lib/board-next-actions-store";
 import { subscribeChatDraft, takeChatDraft } from "@/lib/chat-draft-store";
 import {
   buildChatQuickActionMessage,
@@ -187,6 +188,17 @@ interface SplitChatPaneProps {
    * 届いているか (届く前の空の列と、本当に空の会話を区別する)。安定した関数を渡すこと
    */
   onEventsChange?: (events: JsonlParsedEvent[], hasSnapshot: boolean) => void;
+  /**
+   * 会話の履歴を出さず、入力欄まわり (質問のカード、作業中の表示、端末の帯、入力欄) だけにする。
+   * PCで会話の地図を出している間に使う。全文は端末で読む。購読とスクロールの状態はそのまま持つ。
+   * 次の一手は地図の中に出るので、入力欄の上には出さない (ボードへ渡すのは続ける)
+   */
+  hideLog?: boolean;
+  /**
+   * hideLog の間、履歴の場所に代わりに出す要素 (モバイルの会話の地図)。浮かぶ入力欄の下に
+   * 隠れないよう、下端にバーの高さぶんの余白を取る。PCは地図をこのペインの外に置くので渡さない
+   */
+  logReplacement?: ReactNode;
   /** 外のバー (モバイル下部バーの1タップ操作) から添付を呼ぶための取っ手 */
   ref?: Ref<SplitChatPaneHandle>;
 }
@@ -1354,6 +1366,8 @@ export function SplitChatPane({
   composerAccessory,
   onActiveAuqChange,
   onEventsChange,
+  hideLog = false,
+  logReplacement,
   ref,
 }: SplitChatPaneProps) {
   const [inputValue, setInputValue] = useState("");
@@ -2232,8 +2246,27 @@ export function SplitChatPane({
     bridgeStatus !== "TOOL" &&
     bridgeStatus !== "THINK" &&
     bridgeStatus !== "AWAITING";
+  // 入力欄に出している次の一手を、ボードの図にも出す (図で押せば、ここで押したのと同じ)
+  const pickNextActionRef = useRef(pickNextAction);
+  pickNextActionRef.current = pickNextAction;
+  const shownNextActions = showNextActions ? nextActions : null;
+  useEffect(() => {
+    if (!shownNextActions) {
+      setBoardNextActions(session.id, null);
+      return;
+    }
+    const { toolUseId, actions } = shownNextActions;
+    setBoardNextActions(session.id, {
+      toolUseId,
+      actions,
+      pick: action => pickNextActionRef.current(toolUseId, action),
+    });
+    return () => setBoardNextActions(session.id, null);
+  }, [session.id, shownNextActions]);
+
+  // 地図を出している間 (hideLog) は、次の一手を地図の data-ark-next だけに出し、入力欄の上には重ねない
   const nextActionsBar =
-    showNextActions && nextActions ? (
+    showNextActions && nextActions && !hideLog ? (
       <NextActionsBar
         actions={nextActions.actions}
         onPick={action => pickNextAction(nextActions.toolUseId, action)}
@@ -2241,11 +2274,20 @@ export function SplitChatPane({
     ) : null;
 
   return (
-    <div className="relative flex h-full flex-col">
-      {/* JSONL イベントリスト (上段、flex-1)。
+    <div
+      className={
+        hideLog && !isMobile
+          ? "relative flex min-h-0 flex-col"
+          : "relative flex h-full flex-col"
+      }
+    >
+      {/* JSONL イベントリスト (上段、flex-1)。hideLog の間は隠すだけで、ref と購読は残す。
           relative ラッパーで囲み「下へジャンプ」ボタンをスクロール領域に
           重ねて配置する。スクロール領域自体は absolute inset-0 で内側を埋める。 */}
-      <div className="relative min-h-0 flex-1">
+      <div
+        data-testid="chat-log"
+        className={hideLog ? "hidden" : "relative min-h-0 flex-1"}
+      >
         {/* biome-ignore lint/a11y/noStaticElementInteractions: クリックで入力欄にフォーカスを移すだけの補助操作。会話ログ自体は非対話要素のまま */}
         {/* biome-ignore lint/a11y/useKeyWithClickEvents: キーボード利用者は Tab で入力欄 (textarea) に直接到達できるため、キーハンドラは不要 */}
         <div
@@ -2273,7 +2315,7 @@ export function SplitChatPane({
                 }
               />
             </RepoMentionContext>
-            {workingLabel && (
+            {!hideLog && workingLabel && (
               <WorkingIndicator label={workingLabel} announce={!isMobile} />
             )}
           </div>
@@ -2292,6 +2334,15 @@ export function SplitChatPane({
         )}
       </div>
 
+      {hideLog && isMobile && (
+        <div
+          data-testid="chat-log-replacement"
+          className="flex min-h-0 flex-1 flex-col"
+          style={bottomReserve ? { paddingBottom: bottomReserve } : undefined}
+        >
+          {logReplacement}
+        </div>
+      )}
       {isMobile ? (
         // カードとガラスバーを1つのスタックに積み、本文コンテナの下端から浮かせる。
         // ガラスはバーだけに使い、カードは不透明のまま上に置く
@@ -2327,7 +2378,13 @@ export function SplitChatPane({
       ) : (
         <>
           {dockedCard && (
-            <div className="flex max-h-[45%] shrink-0 flex-col px-4 pt-2 pb-3">
+            <div
+              className={
+                hideLog
+                  ? "flex min-h-0 flex-col px-4 pt-2 pb-3"
+                  : "flex max-h-[45%] shrink-0 flex-col px-4 pt-2 pb-3"
+              }
+            >
               <div className="mx-auto flex min-h-0 w-full max-w-[760px] flex-col">
                 {dockedCard}
               </div>
@@ -2335,6 +2392,9 @@ export function SplitChatPane({
           )}
           <div className="shrink-0 px-4 pt-2 pb-3.5">
             <div className="mx-auto flex w-full max-w-[792px] flex-col gap-2">
+              {hideLog && workingLabel && (
+                <WorkingIndicator label={workingLabel} announce />
+              )}
               {nextActionsBar}
               {onOpenTerminal && (
                 <TerminalStrip liveTail={liveTail} onOpen={onOpenTerminal} />
