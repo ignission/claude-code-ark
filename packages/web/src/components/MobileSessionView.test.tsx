@@ -108,24 +108,11 @@ vi.mock("./ViewerTabBar", async importOriginal => {
   };
 });
 
-vi.mock("../hooks/useTerminalLinkInjection", () => ({
-  useTerminalLinkInjection: () => undefined,
-}));
-
-vi.mock("../hooks/useTtydReconnect", () => ({
-  useTtydReconnect: () => undefined,
-}));
-
 const rendererDoubles = vi.hoisted(() => ({
-  iframe: true,
   reconnect: vi.fn(),
 }));
 
-// 既存の窓の開閉などは iframe 版で確かめる (ghostty-web は jsdom に canvas が無く描けない)
-vi.mock("@/lib/terminal-renderer", () => ({
-  prefersIframeTerminal: () => rendererDoubles.iframe,
-}));
-
+// ghostty-web は jsdom に canvas が無く描けないので、置き場所と取っ手だけの代役にする
 vi.mock("./GhosttyTerminal", async () => {
   const { useImperativeHandle } = await import("react");
   return {
@@ -353,7 +340,6 @@ function openDropdown(trigger: Element | null | undefined): void {
 beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   localStorage.clear();
-  rendererDoubles.iframe = true;
   rendererDoubles.reconnect.mockClear();
   testDoubles.splitChatPane.mockClear();
   testDoubles.viewerTabBarRender.mockClear();
@@ -714,7 +700,8 @@ describe("MobileSessionView の下部バー", () => {
     openTerminalWindow();
 
     expect(
-      container.querySelector("iframe")?.parentElement?.style.backgroundColor
+      container.querySelector('[data-testid="ghostty-terminal"]')?.parentElement
+        ?.style.backgroundColor
     ).toBe("rgb(28, 26, 23)");
   });
 
@@ -807,21 +794,25 @@ describe("MobileSessionView の端末の窓", () => {
     expect(isTerminalWindowOpen(container)).toBe(false);
   });
 
-  it("開閉で端末のiframeをアンマウントも付け替えもしない", () => {
+  it("開閉で端末をアンマウントも付け替えもしない", () => {
     const container = mount(<MobileSessionView {...makeProps()} />);
-    const iframe = container.querySelector("iframe");
-    const parent = iframe?.parentElement;
-    expect(iframe).not.toBeNull();
-    expect(terminalWindowOf(container).contains(iframe)).toBe(true);
+    const terminalOf = () =>
+      container.querySelector('[data-testid="ghostty-terminal"]');
+    const terminal = terminalOf();
+    const parent = terminal?.parentElement;
+    expect(terminal).not.toBeNull();
+    expect(terminalWindowOf(container).contains(terminal)).toBe(true);
 
     openTerminalWindow();
-    expect(container.querySelector("iframe")).toBe(iframe);
-    expect(iframe?.parentElement).toBe(parent);
+    expect(terminalOf()).toBe(terminal);
+    expect(terminal?.parentElement).toBe(parent);
 
     click(container.querySelector('button[aria-label="端末を閉じる"]'));
-    expect(container.querySelector("iframe")).toBe(iframe);
-    expect(iframe?.parentElement).toBe(parent);
-    expect(container.querySelectorAll("iframe")).toHaveLength(1);
+    expect(terminalOf()).toBe(terminal);
+    expect(terminal?.parentElement).toBe(parent);
+    expect(
+      container.querySelectorAll('[data-testid="ghostty-terminal"]')
+    ).toHaveLength(1);
   });
 
   it("このセッションが表示中でなくなったら閉じ、戻ってきても閉じたまま", () => {
@@ -967,7 +958,7 @@ describe("MobileSessionView の端末の窓", () => {
       // 端末ではなく、選ばれているタブのビューアが出ている
       expect(
         terminalWindowOf(container).querySelector<HTMLElement>(
-          'iframe[title^="Terminal"]'
+          '[data-testid="ghostty-terminal"]'
         )?.parentElement?.style.display
       ).toBe("none");
     }
@@ -1106,9 +1097,7 @@ describe("MobileSessionView の端末の窓", () => {
     expect(document.activeElement?.tagName).toBe("DIV");
 
     click(container.querySelector('button[aria-label="端末を閉じる"]'));
-    expect(document.activeElement?.tagName).not.toMatch(
-      /^(INPUT|TEXTAREA|IFRAME)$/
-    );
+    expect(document.activeElement?.tagName).not.toMatch(/^(INPUT|TEXTAREA)$/);
   });
 });
 
@@ -1303,11 +1292,9 @@ describe("MobileSessionView の下部バーの1タップ操作", () => {
     });
   });
 
-  it("再読み込みのボタンは ttyd の iframe を貼り直す", () => {
+  it("再読み込みのボタンは端末に ttyd へつなぎ直させる", () => {
     const container = mount(<MobileSessionView {...makeProps()} />);
     openTerminalWindow();
-    const before = container.querySelector("iframe");
-    expect(before).not.toBeNull();
 
     click(
       titleBarOf(container).querySelector(
@@ -1315,8 +1302,7 @@ describe("MobileSessionView の下部バーの1タップ操作", () => {
       )
     );
 
-    // key が変わって作り直される = ttyd へ繋ぎ直す (要素の同一性で確認する)
-    expect(container.querySelector("iframe")).not.toBe(before);
+    expect(rendererDoubles.reconnect).toHaveBeenCalledTimes(1);
   });
 
   it("会話モードは添付を出さない (会話の入力欄が自前のボタンを持つため)。画像・ショートカット・スラッシュコマンドは出す", () => {
@@ -1627,12 +1613,10 @@ describe("MobileSessionView の画面末尾の更新と再描画", () => {
   });
 });
 
-describe("MobileSessionView の端末 (ghostty-web 版)", () => {
-  it("iframe を置かず、タッチ操作つきの端末を置く。窓を開くまでは見えていない扱い", () => {
-    rendererDoubles.iframe = false;
+describe("MobileSessionView の端末", () => {
+  it("タッチ操作つきの端末を置く。窓を開くまでは見えていない扱い", () => {
     const container = mount(<MobileSessionView {...makeProps()} />);
 
-    expect(container.querySelector("iframe")).toBeNull();
     const terminal = container.querySelector(
       '[data-testid="ghostty-terminal"]'
     );
@@ -1646,15 +1630,5 @@ describe("MobileSessionView の端末 (ghostty-web 版)", () => {
         .querySelector('[data-testid="ghostty-terminal"]')
         ?.getAttribute("data-visible")
     ).toBe("true");
-  });
-
-  it("再読み込みのボタンは、端末に張り直させる", () => {
-    rendererDoubles.iframe = false;
-    const container = mount(<MobileSessionView {...makeProps()} />);
-    openTerminalWindow();
-
-    click(container.querySelector('button[aria-label="端末を再読み込み"]'));
-
-    expect(rendererDoubles.reconnect).toHaveBeenCalledTimes(1);
   });
 });

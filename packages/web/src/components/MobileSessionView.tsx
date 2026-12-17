@@ -8,7 +8,7 @@
  * 端末はモードではない。会話の入力欄の上の帯 (画面末尾) を押すと、この画面の全面に
  * 窓 (`FloatingTerminal` のfullscreen) で開き、閉じるまでそのまま操作できる。
  * - 窓の中身 (タブ・ttyd・ファイルとHTMLのビューア・添付の確認ダイアログ・Quick Keys・
- *   入力欄) は常にマウントしたままで、閉じている間は窓ごと隠れる。ttydのiframeは
+ *   入力欄) は常にマウントしたままで、閉じている間は窓ごと隠れる。端末は
  *   開閉でアンマウントも付け替えもしない (枠の決まりは `FloatingTerminal.tsx` にある)
  * - 窓はこの画面のルートの直下に置く。モードごとの本文 (`hidden` で切り替わる) の中に
  *   置くと、モードが替わったときに「開いているのに見えない」窓が残る
@@ -120,7 +120,6 @@ import {
   type StatusTone,
   TONE_CLASSES,
 } from "@/lib/status-tone";
-import { prefersIframeTerminal } from "@/lib/terminal-renderer";
 import { cn } from "@/lib/utils";
 import {
   CONVERSATION_MAP_REL_PATH,
@@ -129,8 +128,6 @@ import {
 } from "../hooks/useConversationMap";
 import { fileToBase64, validateFile } from "../hooks/useFileUpload";
 import { useStableCallback } from "../hooks/useStableCallback";
-import { useTerminalLinkInjection } from "../hooks/useTerminalLinkInjection";
-import { useTtydReconnect } from "../hooks/useTtydReconnect";
 import { useVisualViewport } from "../hooks/useVisualViewport";
 import { useVoiceMode } from "../hooks/useVoiceMode";
 import { mobileQuickActions } from "../lib/mobile-quick-actions";
@@ -286,9 +283,6 @@ export function MobileSessionView({
   const onTabClose = useStableCallback(onTabCloseProp);
   const { height: viewportHeight, isKeyboardVisible } = useVisualViewport();
   const [inputValue, setInputValue] = useState("");
-  const [iframeKey, setIframeKey] = useState(0);
-  // 端末の描き方。既定は ghostty-web、localStorage で ttyd の iframe に戻せる
-  const [isIframe] = useState(prefersIframeTerminal);
   const ghosttyRef = useRef<GhosttyTerminalHandle>(null);
   // 表示モード (会話 / 図)。既定は会話。最後の選択を永続化。
   const [viewMode, setViewMode] =
@@ -479,24 +473,12 @@ export function MobileSessionView({
   }, [pendingCount, openTerminal]);
 
   const inputRef = useRef<HTMLInputElement>(null);
-  const iframeRef = useRef<HTMLIFrameElement>(null);
   // 会話モードの画像の貼り付けを会話の入力欄の流儀 (`@path` を入力欄に足す) で行うための取っ手
   const chatRef = useRef<SplitChatPaneHandle>(null);
   // ファイル選択input は下部バーの1タップの操作から click() だけを呼ばせる。
   // Radix の Portal (メニュー) の中に置くと、閉じた瞬間に Portal が unmount され、
   // OS のファイル選択画面から戻った時に input が DOM に存在せず onChange が発火しない。
   const fileInputRef = useRef<HTMLInputElement>(null);
-
-  // トンネル経由のアクセス時はURLのトークンをiframeにも付与
-  const urlToken =
-    typeof window !== "undefined"
-      ? new URLSearchParams(window.location.search).get("token")
-      : null;
-  const ttydBasePath = `/ttyd/${session.id}/`;
-  // 常にプロキシ経由でアクセスし同一オリジンを維持する
-  const ttydIframeSrc = urlToken
-    ? `${ttydBasePath}?token=${urlToken}`
-    : ttydBasePath;
 
   // メッセージ送信（空文字でもEnterとして送信 = ターミナルへの空行送信）
   const handleSubmit = useCallback(
@@ -519,14 +501,10 @@ export function MobileSessionView({
     [handleSubmit]
   );
 
-  // iframeリロード
-  const handleReloadIframe = useCallback(() => {
-    if (!isIframe) {
-      ghosttyRef.current?.reconnect();
-      return;
-    }
-    setIframeKey(prev => prev + 1);
-  }, [isIframe]);
+  // ttydへつなぎ直す (端末のバーの再読み込み)
+  const handleReconnect = useCallback(() => {
+    ghosttyRef.current?.reconnect();
+  }, []);
 
   // 受け取ったFileをpendingFilesへ追加（画像/非画像共通）
   // 部分失敗の場合でもエラーを握りつぶさず、まとめて表示する
@@ -670,19 +648,10 @@ export function MobileSessionView({
     }
   };
 
-  // ttyd iframe内のxterm.jsにリンク検出をインジェクト（共通フック）
-  useTerminalLinkInjection(iframeRef, iframeKey);
-
-  // バックグラウンド復帰で ttyd の WebSocket が落ちると端末は
-  // "Press ⏎ to Reconnect" のまま固まる。窓を開いて見えているターミナルに限って検出し、
-  // iframe を貼り直して復帰させる（共通フック）。
+  // 端末が見えているか (窓を開いていて端末のタブを見ている)。
+  // GhosttyTerminal は初めて見えたときにつなぐ
   const isTerminalShown =
     isActive && terminalOpen && activeTabType === "terminal";
-  // ghostty-web 版は WebSocket を自分で持ち、切れたら自分で張り直す
-  useTtydReconnect(iframeRef, iframeKey, {
-    isVisible: isIframe && isTerminalShown,
-    onReload: handleReloadIframe,
-  });
 
   // 1タップの操作。表示モードのバー (会話・図で同じ要素を置く。見えるのは1枚) と、
   // 端末の窓のバーに、それぞれ行を置く。どのボタンを出すかは lib/mobile-quick-actions.ts
@@ -738,7 +707,7 @@ export function MobileSessionView({
         type="button"
         aria-label={m.mobile.session.reloadTerminal}
         title={m.mobile.session.reloadTerminal}
-        onClick={handleReloadIframe}
+        onClick={handleReconnect}
         className={WINDOW_ACTION_BUTTON}
       >
         <RefreshCw className="size-5" aria-hidden="true" />
@@ -762,7 +731,7 @@ export function MobileSessionView({
           onTabClose={onTabClose}
         />
 
-        {/* ttyd iframe */}
+        {/* 端末 */}
         <div
           className="flex-1 min-h-0 overflow-hidden relative"
           style={{
@@ -771,21 +740,12 @@ export function MobileSessionView({
             backgroundColor: TERMINAL_BG,
           }}
         >
-          {(session.ttydUrl || session.ttydPort) && !isIframe ? (
+          {session.ttydUrl || session.ttydPort ? (
             <GhosttyTerminal
               ref={ghosttyRef}
               sessionId={session.id}
               isVisible={isTerminalShown}
               touch
-            />
-          ) : session.ttydUrl || session.ttydPort ? (
-            <iframe
-              key={iframeKey}
-              ref={iframeRef}
-              src={ttydIframeSrc}
-              className="w-full h-full border-0"
-              title={`Terminal - ${worktree?.branch || session.id}`}
-              allow="clipboard-read; clipboard-write; keyboard-map"
             />
           ) : (
             <div className="flex items-center justify-center h-full text-muted-foreground">
@@ -920,7 +880,7 @@ export function MobileSessionView({
         )}
 
         {/* 端末の窓の下部バー。ガラスをやめて不透明にし、端末に重ねない
-                (ttyd は iframe の大きさに合わせて描くので、端末の領域はバーの上端までにする)。
+                (端末は自分の領域の大きさに合わせて描くので、端末の領域はバーの上端までにする)。
                 上段に1タップの操作、下段にQuick Keysと入力欄。どれも端末へ打ち込むための
                 操作で、セグメントは置かない */}
         <div
@@ -1027,11 +987,7 @@ export function MobileSessionView({
       session.id,
       session.ttydUrl,
       session.ttydPort,
-      iframeKey,
-      ttydIframeSrc,
-      isIframe,
       isTerminalShown,
-      worktree?.branch,
       pendingFiles,
       isSending,
       uploadMessage,

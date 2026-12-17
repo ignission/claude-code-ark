@@ -13,7 +13,7 @@ Arkは、ローカルで動く複数のClaude Codeセッションを管理する
 | `git-tab.md` | Gitタブの範囲 (ブランチとリモートの操作まで。作業ツリーは書き換えない) |
 | `remote-access.md` | 単一ユーザーの前提 (セッション単位の権限は持たない) |
 
-次の機能の決まりは、該当コードのコメント (多くは冒頭) にある: 端末と会話の画面 (`SplitViewPane.tsx` / `FloatingTerminal.tsx` / `GhosttyTerminal.tsx` / `ttyd-reconnect.ts` / `useConversationMap.ts`)、AskUserQuestion (`auq-hook-bridge.ts` / `ask-user-question-state.ts` / `useOpenTerminalOnAuq.ts`)、セッションボード (`diagram-file.ts` / `diagram-image-layer.ts` / `diagram-sketch-layer.ts` / `board-session-start-hook.ts` / `DiagramPane.tsx` / `DiagramSwitcher.tsx`)、ファイルペイン (`file-manager.ts` の `writeFile` / `FileEditor.tsx` / `file-editor-state.ts` / `useFileTabs.ts`)、tmux読み取りの結果型 (`tmux-read-result.ts`)、リモート画面 (`screen-bridge.ts` / `ScreenPane.tsx`)、音声モード (`voice-turn-signals.ts` / `voice-mode-machine.ts` / `browser-speech.ts`)、分岐TODO (`chat-quick-actions.ts` / `todo-handlers.ts` / `board-todo.ts` / `diagram-todo-layer.ts` / `BoardTodoList.tsx`)、次の一手 (`next-actions.ts` / `board-session-start-hook.ts` / `diagram-next-layer.ts` / `board-next-actions-store.ts`)、新しいタスク (`task-start.ts` / `NewTaskDialog.tsx` / `session-sections.ts`)、手動の休止 (`session-rest.ts` / `transcript-conversation-since.ts`)、終わったがまだ見ていない印 (`session-unseen-done.ts` / `attending-session.ts`)、セッションの状態 (`session-hook-status.ts` / `bridge-collector.ts`)、tmuxが消えたセッションの再開 (`session-resume.ts`)、リポジトリメンション (`repo-mention.ts`)。
+次の機能の決まりは、該当コードのコメント (多くは冒頭) にある: 端末と会話の画面 (`SplitViewPane.tsx` / `FloatingTerminal.tsx` / `GhosttyTerminal.tsx` / `useConversationMap.ts`)、AskUserQuestion (`auq-hook-bridge.ts` / `ask-user-question-state.ts` / `useOpenTerminalOnAuq.ts`)、セッションボード (`diagram-file.ts` / `diagram-image-layer.ts` / `diagram-sketch-layer.ts` / `board-session-start-hook.ts` / `DiagramPane.tsx` / `DiagramSwitcher.tsx`)、ファイルペイン (`file-manager.ts` の `writeFile` / `FileEditor.tsx` / `file-editor-state.ts` / `useFileTabs.ts`)、tmux読み取りの結果型 (`tmux-read-result.ts`)、リモート画面 (`screen-bridge.ts` / `ScreenPane.tsx`)、音声モード (`voice-turn-signals.ts` / `voice-mode-machine.ts` / `browser-speech.ts`)、分岐TODO (`chat-quick-actions.ts` / `todo-handlers.ts` / `board-todo.ts` / `diagram-todo-layer.ts` / `BoardTodoList.tsx`)、次の一手 (`next-actions.ts` / `board-session-start-hook.ts` / `diagram-next-layer.ts` / `board-next-actions-store.ts`)、新しいタスク (`task-start.ts` / `NewTaskDialog.tsx` / `session-sections.ts`)、手動の休止 (`session-rest.ts` / `transcript-conversation-since.ts`)、終わったがまだ見ていない印 (`session-unseen-done.ts` / `attending-session.ts`)、セッションの状態 (`session-hook-status.ts` / `bridge-collector.ts`)、tmuxが消えたセッションの再開 (`session-resume.ts`)、リポジトリメンション (`repo-mention.ts`)。
 
 ## アーキテクチャ
 
@@ -22,12 +22,12 @@ Arkは、ローカルで動く複数のClaude Codeセッションを管理する
 ```text
 表示: <configDir>/projects/<encoded-cwd>/*.jsonl → JsonlTailManager → Socket.IO → チャット描画
 入力: チャット入力欄 / ターミナル入力欄 → Socket.IO → tmux send-keys → claude CLI
-補助: tmux (セッション) ←→ ttyd (WebSocket) ←→ iframe
+補助: tmux (セッション) ←→ ttyd (WebSocket) ←→ ghostty-web (ブラウザの端末)
 ```
 
 - **tmux**: claudeをdetachedセッションで動かす。Arkのサーバーを再起動してもセッションは残る
 - **JsonlTailManager**: worktreeごとのJSONLを `fs.watch` と1秒のpollingでtailし、購読中のsocketへ送る。`/clear` でファイルが替わったら空のsnapshotを送る
-- **ttyd**: tmuxセッションをWebターミナルとして見せる。セッションごとに1プロセス
+- **ttyd**: tmuxセッションをWebSocketで出す。セッションごとに1プロセス。ブラウザ側はttydのHTMLを使わず、ghostty-webで直接つなぐ
 - **SessionOrchestrator**: tmuxとttydをまとめて持ち、セッションのライフサイクルを制御する
 
 ### 情報源分離の原則

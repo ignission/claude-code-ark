@@ -1,7 +1,7 @@
 /**
  * ttyd の WebSocket プロトコル (ttyd 1.7.x) を直接話すための符号化と復号。
  *
- * ttyd の HTML (iframe) を使わず、ブラウザ側の端末 (ghostty-web) から ttyd の
+ * ttyd の HTML (xterm.js) を使わず、ブラウザ側の端末 (ghostty-web) から ttyd の
  * `/ws` に直接つなぐために使う。サーバー側の ttyd はそのまま使う。
  *
  * ## プロトコル

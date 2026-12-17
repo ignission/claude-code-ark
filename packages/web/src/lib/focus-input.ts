@@ -24,19 +24,8 @@ function visibleOne<T extends Element = HTMLElement>(
  */
 export function focusInput(root: ParentNode): void {
   const terminal = visibleOne(root, '[data-focus-target="terminal"]');
-  if (terminal instanceof HTMLIFrameElement) {
-    // ttyd は同じ出どころなので、中の xterm (`window.term`) へ直接フォーカスを渡せる
-    const term = (
-      terminal.contentWindow as unknown as {
-        term?: { focus?: () => void };
-      } | null
-    )?.term;
-    terminal.focus();
-    term?.focus?.();
-    if (terminal.ownerDocument.activeElement === terminal) return;
-  } else if (terminal) {
-    // ghostty-web 版 (`GhosttyTerminal.tsx`)。端末の要素が tabindex を持ち、
-    // キー入力もこの要素で受ける
+  if (terminal) {
+    // 端末 (`GhosttyTerminal.tsx`) の要素が tabindex を持ち、キー入力もこの要素で受ける
     terminal.focus();
     if (terminal.contains(terminal.ownerDocument.activeElement)) return;
   }

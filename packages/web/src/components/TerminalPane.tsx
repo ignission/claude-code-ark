@@ -3,7 +3,7 @@
  *
  * 操作のボタンは端末の窓の上端のバー (SplitViewPane) が持ち、端末専用の操作は
  * TerminalPaneHandleとして公開する。
- * - ttyd iframeを暗い額縁 (TERMINAL_BG) で囲む
+ * - 端末 (GhosttyTerminal) を暗い額縁 (TERMINAL_BG) で囲む
  * - 入力バー (Quick Keysと入力欄) は窓の上端のボタンから出し入れする
  * - ファイルのD&Dと、入力バーへの貼り付けは、このペインの中の確認画面を経て送る
  * - メモ化してある。親 (SplitViewPane) は端末の画面末尾が届くたび (1秒ごと) に描画し直すが、
@@ -16,7 +16,6 @@ import {
   type SpecialKey,
   TERMINAL_BG,
   TERMINAL_FG,
-  type Worktree,
 } from "@ark/shared";
 import {
   ChevronDown,
@@ -41,11 +40,8 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { m } from "@/lib/i18n";
-import { prefersIframeTerminal } from "@/lib/terminal-renderer";
 import { fileToBase64, validateFile } from "../hooks/useFileUpload";
 import { useIsMobile } from "../hooks/useMobile";
-import { useTerminalLinkInjection } from "../hooks/useTerminalLinkInjection";
-import { useTtydReconnect } from "../hooks/useTtydReconnect";
 import { FileViewerPane } from "./FileViewerPane";
 import { GhosttyTerminal, type GhosttyTerminalHandle } from "./GhosttyTerminal";
 import { HtmlViewerPane } from "./HtmlViewerPane";
@@ -97,7 +93,7 @@ export type ViewerTab =
 export interface TerminalPaneHandle {
   /** tmuxバッファをクリップボードへ */
   copyBuffer: () => void;
-  /** ttyd iframeを作り直す */
+  /** ttydへつなぎ直す */
   reload: () => void;
   /** 入力バーの表示切替 */
   toggleInputBar: () => void;
@@ -106,11 +102,10 @@ export interface TerminalPaneHandle {
 interface TerminalPaneProps {
   ref?: Ref<TerminalPaneHandle>;
   session: ManagedSession;
-  worktree: Worktree | undefined;
   /**
    * このペインが実際に画面へ出ているか（既定 true）。
    *
-   * ファイル D&D は ttyd iframe がドラッグイベントを親に届けないため
+   * ファイル D&D は、端末の上に限らず画面のどこに落としても受けるよう
    * window レベルで受けている。TerminalPane は全セッションぶんが常時
    * マウントされ、さらに端末の窓を閉じている間も `display:none` で
    * 残置されるので、無条件に window で受けると「見えていないペイン」にも
@@ -141,7 +136,6 @@ interface TerminalPaneProps {
 export const TerminalPane = memo(function TerminalPane({
   ref,
   session,
-  worktree,
   isVisible = true,
   onSendMessage,
   onSendKey,
@@ -166,14 +160,7 @@ export const TerminalPane = memo(function TerminalPane({
     }
   }, [isMobile]);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const iframeRef = useRef<HTMLIFrameElement>(null);
-  const [iframeKey, setIframeKey] = useState(0);
   const ghosttyRef = useRef<GhosttyTerminalHandle>(null);
-  const [isIframe] = useState(prefersIframeTerminal);
-
-  // ttyd iframe内のxterm.jsにリンク検出をインジェクト（共通フック）。
-  // ghostty-web 版では iframe が無いので何もしない
-  useTerminalLinkInjection(iframeRef, iframeKey);
 
   // 全ての添付ファイル（画像/非画像）を共通でプレビューダイアログに集約する
   const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
@@ -222,13 +209,9 @@ export const TerminalPane = memo(function TerminalPane({
     }
   };
 
-  // Reload iframe
-  const handleReloadIframe = () => {
-    if (!isIframe) {
-      ghosttyRef.current?.reconnect();
-      return;
-    }
-    setIframeKey(prev => prev + 1);
+  // ttydへつなぎ直す (端末のバーの再読み込み)
+  const handleReconnect = () => {
+    ghosttyRef.current?.reconnect();
   };
 
   // 受け取ったFileをpendingFilesへ追加（画像/非画像共通）
@@ -345,7 +328,6 @@ export const TerminalPane = memo(function TerminalPane({
   }, []);
 
   // ウィンドウ全体でファイルD&Dを受け付ける
-  // ttyd iframe はクロスフレーム分離でドラッグイベントを親に届けないため、
   // window レベルのリスナーで検知して全画面オーバーレイを表示する
   // onUploadFile が未定義（アップロード非対応）の場合はリスナーを登録しない
   // 非表示のペイン（他セッション / 端末の窓を閉じている間）でも登録しない。
@@ -395,19 +377,6 @@ export const TerminalPane = memo(function TerminalPane({
 
   // ファイル選択/D&D後のtextarea自動挿入は廃止（プレビューダイアログ経由に統一）
 
-  // Construct ttyd iframe URL
-  // トンネル経由のアクセス時はURLのトークンをiframeにも付与
-  const urlToken =
-    typeof window !== "undefined"
-      ? new URLSearchParams(window.location.search).get("token")
-      : null;
-  const ttydBasePath = `/ttyd/${session.id}/`;
-  // 常にプロキシ経由でアクセスし同一オリジンを維持する
-  // （リンクインジェクト等でiframe内DOMにアクセスするため必須）
-  const ttydIframeSrc = urlToken
-    ? `${ttydBasePath}?token=${urlToken}`
-    : ttydBasePath;
-
   // Quick commands for mobile
   const quickCommands = [
     { label: "/resume", cmd: "/resume" },
@@ -442,23 +411,16 @@ export const TerminalPane = memo(function TerminalPane({
     ? 0
     : visibleActiveTabIndex;
 
-  // スリープ復帰やモバイルのバックグラウンド復帰で ttyd の WebSocket が落ちると
-  // 端末は "Press ⏎ to Reconnect" のまま固まる。表示中のターミナルに限って
-  // 検出し、iframe を貼り直して復帰させる。
+  // 端末が見えているか。GhosttyTerminal は初めて見えたときにつなぐ
   const isTerminalShown =
     isVisible && tabs[effectiveActiveTabIndex]?.type === "terminal";
-  // ghostty-web 版は WebSocket を自分で持ち、切れたら自分で張り直す
-  useTtydReconnect(iframeRef, iframeKey, {
-    isVisible: isIframe && isTerminalShown,
-    onReload: handleReloadIframe,
-  });
 
   // 外のバー (SplitViewPane が描く、端末の窓の上端) から端末専用の操作を呼べるようにする
   useImperativeHandle(ref, () => ({
     copyBuffer: () => {
       handleCopyBuffer();
     },
-    reload: handleReloadIframe,
+    reload: handleReconnect,
     toggleInputBar: () => setShowInput(prev => !prev),
   }));
 
@@ -486,7 +448,7 @@ export const TerminalPane = memo(function TerminalPane({
         onTabClose={idx => onTabClose(visibleTabIndexMap[idx])}
       />
 
-      {/* ttyd iframe。明るい画面の中の「暗い窓」として額縁で囲む。
+      {/* 端末。明るい画面の中の「暗い窓」として額縁で囲む。
           背景色はttydと同じTERMINAL_BG (Tailwindの任意値クラスでの直書きはしない) */}
       <div
         className="flex-1 min-h-0 p-1"
@@ -502,21 +464,11 @@ export const TerminalPane = memo(function TerminalPane({
           className="h-full rounded-lg p-2 overflow-hidden"
           style={{ backgroundColor: TERMINAL_BG }}
         >
-          {(session.ttydUrl || session.ttydPort) && !isIframe ? (
+          {session.ttydUrl || session.ttydPort ? (
             <GhosttyTerminal
               ref={ghosttyRef}
               sessionId={session.id}
               isVisible={isTerminalShown}
-            />
-          ) : session.ttydUrl || session.ttydPort ? (
-            <iframe
-              key={iframeKey}
-              ref={iframeRef}
-              data-focus-target="terminal"
-              src={ttydIframeSrc}
-              className="block w-full h-full border-0"
-              title={`Terminal - ${worktree?.branch || session.id}`}
-              allow="clipboard-read; clipboard-write; keyboard-map"
             />
           ) : (
             <div

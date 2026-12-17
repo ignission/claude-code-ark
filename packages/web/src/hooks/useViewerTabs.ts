@@ -265,7 +265,7 @@ export function useViewerTabs(
     });
   }, []);
 
-  // postMessageリスナー（ttyd iframe内のリンククリックを受信）
+  // postMessageリスナー（端末と図のリンクのクリックを受信）
   useEffect(() => {
     if (!enabled) return;
     const handleMessage = (event: MessageEvent) => {
@@ -286,7 +286,7 @@ export function useViewerTabs(
           onOpenUrl(url);
         } else {
           // window.open ではなく <a> 要素クリックで開く
-          // iframe 経由の window.open は COOP 対応サイトで2タブ開く問題がある
+          // (window.open は COOP 対応サイトで2タブ開く問題があった)
           const a = document.createElement("a");
           a.href = url;
           a.target = "_blank";

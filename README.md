@@ -101,11 +101,11 @@ The mobile UI has its own session list, chat view, terminal with quick keys, and
 ```text
 view:     <config dir>/projects/<cwd>/*.jsonl → tail → Socket.IO → chat view
 input:    chat box → Socket.IO → tmux send-keys → claude CLI
-terminal: tmux session ←→ ttyd (WebSocket) ←→ iframe
+terminal: tmux session ←→ ttyd (WebSocket) ←→ ghostty-web
 ```
 
 - **tmux** keeps each `claude` process in a detached session, so it outlives the Ark server.
-- **ttyd** serves that tmux session as a web terminal, one process per session.
+- **ttyd** serves that tmux session over a WebSocket, one process per session. In the browser, [ghostty-web](https://github.com/coder/ghostty-web) draws the terminal.
 - The chat view reads everything from Claude's transcript files. Ark never parses the terminal screen to recover what was said.
 - Session metadata lives in SQLite (`data/sessions.db`).
 

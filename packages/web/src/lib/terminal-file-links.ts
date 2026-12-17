@@ -1,6 +1,6 @@
 /**
  * 端末の出力からファイルパスを見つけ、`ark:open-file` で開いてよいかを決める。
- * iframe 版 (`useTerminalLinkInjection.ts`) と ghostty-web 版 (`GhosttyTerminal.tsx`) の両方で使う
+ * 使うのは端末 (`GhosttyTerminal.tsx`)
  */
 
 /**

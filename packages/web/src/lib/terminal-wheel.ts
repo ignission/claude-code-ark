@@ -17,8 +17,7 @@
 export const WHEEL_PIXELS_PER_REPORT = 50;
 
 /**
- * モバイルのスワイプで、報告 1 回あたりの指の移動量 (px)。iframe 版
- * (`useTerminalLinkInjection.ts` の SWIPE_LINE_HEIGHT) と同じにする。
+ * モバイルのスワイプで、報告 1 回あたりの指の移動量 (px)。
  * ホイールと同じ 50px では報告が少なすぎ、スクロールが指についてこない
  */
 export const SWIPE_PIXELS_PER_REPORT = 8;

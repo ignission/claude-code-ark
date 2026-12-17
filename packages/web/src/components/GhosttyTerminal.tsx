@@ -1,18 +1,17 @@
 /**
- * GhosttyTerminal - ttyd の iframe を使わず、ghostty-web (libghostty の WASM 版) で
- * ttyd の WebSocket に直接つなぐ端末
+ * GhosttyTerminal - ghostty-web (libghostty の WASM 版) で ttyd の WebSocket に
+ * 直接つなぐ端末
  *
- * サーバー側の ttyd (`tmux attach-session`) はそのまま使い、ブラウザ側の
- * 描画と接続だけを持ち替える。プロトコルは `@/lib/ttyd-protocol` にある。
+ * サーバー側の ttyd (`tmux attach-session`) が持つのは WebSocket の口だけで、
+ * ttyd の HTML (xterm.js) は使わない。プロトコルは `@/lib/ttyd-protocol` にある。
  *
- * ## iframe 版から持ち替えたもの
+ * ## 決まり
  *
- * - 再接続: iframe 版は ttyd の画面の文言 ("Press ⏎ to Reconnect") を読んで
- *   iframe を貼り直していた (`ttyd-reconnect.ts`)。ここでは WebSocket を自分で
- *   持つので、close を受けたら待ってから張り直すだけでよい。張り直しでは
+ * - 再接続: WebSocket を自分で持ち、close を受けたら待ってから張り直す。張り直しでは
  *   端末を作り直す (ttyd も再接続時に `terminal.reset()` する。tmux が画面を
- *   描き直すので失うものは無い)。tmux に 1 バイトも送らない点は iframe 版と同じ。
- *   続けての失敗は上限で止め、再読み込みのボタンか復帰の合図 (visibilitychange など) を待つ
+ *   描き直すので失うものは無い)。tmux には 1 バイトも送らない (画面に何が出ていても
+ *   安全なように)。続けての失敗は上限で止め、再読み込みのボタンか復帰の合図
+ *   (visibilitychange など) を待つ
  * - リンク: ファイルパスは公開 API (`registerLinkProvider`) で `ark:open-file` を
  *   投げる。URL は ghostty-web の既定 (Ctrl / Cmd + クリックで新しいタブ) のまま
  * - フォーカス: 端末の要素自体が tabindex を持つので、`focus-input.ts` は
@@ -23,7 +22,7 @@
  * - モバイル (`touch`): スワイプをホイールと同じ道でスクロールにし、タップでリンクを開く。
  *   タップで端末にフォーカスを移さない (ソフトキーボードを出さない。入力は下の入力欄で行う)
  *
- * ## まだ持たないもの (iframe 版との差)
+ * ## まだ持たないもの
  *
  * - localhost の URL を Ark の中のブラウザで開く (`ark:open-url`)
  * - 折り返しで 2 行以上にまたがるパスと URL の検出

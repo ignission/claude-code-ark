@@ -16,12 +16,12 @@
  * - 窓を左のパネルではなくセッションの画面全体に重ねるのは、左のパネルが360pxまで
  *   縮むため (その中では端末が狭い)
  * - 端末 (TerminalPane) は1つだけを常にマウントし、窓を閉じている間は hidden で残す。
- *   ttydはiframe (別のブラウジングコンテキスト) なので、アンマウントするとつなぎ直しになる
+ *   端末 (GhosttyTerminal) はアンマウントすると、ttydへのつなぎ直しになる
  * - 窓の開閉はこの部品の中だけで持ち、保存しない。このセッションが選ばれなくなったら
  *   閉じ、選び直しても閉じたまま
  * - 開いたら端末へ、閉じたら会話の入力欄へフォーカスを移す。窓を開いている間は、
  *   会話の入力欄にフォーカスを残さない (打ったキーが会話に入り、Enterで送られるため)。
- *   端末のiframeがまだ無い (セッションの起動中) ときは窓の枠に置き、iframeが現れたら
+ *   端末がまだ無い (セッションの起動中) ときは窓の枠に置き、端末が現れたら
  *   端末へ移す。窓の上端の操作を押したあとも端末へ戻す (続くEnterやSpaceで、
  *   同じボタンをもう一度押さないように)
  * - 端末の画面末尾 (`liveTail`) は1秒ごとに届き、そのたびにこの部品は描画し直す。
@@ -364,7 +364,7 @@ export function SplitViewPane(props: SplitViewPaneProps) {
     focusInput(rootRef.current);
   }, []);
 
-  // 窓を開いている間に端末のiframeが現れたら (セッションの起動が済んだら)、窓の枠に
+  // 窓を開いている間に端末が現れたら (セッションの起動が済んだら)、窓の枠に
   // 置いてあったフォーカスを端末へ移す。利用者がほかへ移したフォーカスは奪わない
   const hasTerminalFrame = Boolean(
     props.session.ttydUrl || props.session.ttydPort
@@ -385,7 +385,7 @@ export function SplitViewPane(props: SplitViewPaneProps) {
   }, [terminalOpen, hasTerminalFrame]);
 
   // 窓の上端の操作を押したあと、フォーカスを端末へ戻す。描画のあとに移すのは、
-  // 再読み込みではiframeが作り直されるため (作り直したあとのiframeへ移す)
+  // 押したボタンの処理 (入力バーの出し入れなど) が描画に出たあとで移し先を選ぶため
   const [terminalFocusSeq, setTerminalFocusSeq] = useState(0);
   const refocusTerminal = useCallback(
     () => setTerminalFocusSeq(seq => seq + 1),
@@ -973,7 +973,6 @@ export function SplitViewPane(props: SplitViewPaneProps) {
         <TerminalPane
           ref={terminalRef}
           session={props.session}
-          worktree={props.worktree}
           isVisible={props.isActive && terminalOpen}
           tabs={props.tabs}
           activeTabIndex={props.activeTabIndex}
