@@ -26,6 +26,13 @@ describe("createWheelAccumulator", () => {
     expect(acc.add(-40)).toBeNull();
     expect(acc.add(-10)).toEqual({ direction: "up", count: 1 });
   });
+
+  it("縦の移動が0のイベントでは端数を捨てない", () => {
+    const acc = createWheelAccumulator(50);
+    acc.add(30);
+    expect(acc.add(0)).toBeNull();
+    expect(acc.add(20)).toEqual({ direction: "down", count: 1 });
+  });
 });
 
 describe("wheelDeltaPixels", () => {

@@ -49,3 +49,42 @@ export function toCellRange(
     endX: lineText.columns[end - 1] ?? end - 1,
   };
 }
+
+/**
+ * 列 x の文字が占める最後の列。全角文字 (幅 2) は右隣の列も占める。
+ * 空のセルの幅は当てにしない (幅 2 かどうかだけを見る)
+ */
+function lastColumnOf(line: LineLike, x: number): number {
+  return line.getCell(x)?.getWidth() === 2 ? x + 1 : x;
+}
+
+/** 行の右端の列に文字があるか (あれば、次の行へ折り返して続いているかもしれない) */
+export function endsAtRightEdge(line: LineLike): boolean {
+  const last = line.length - 1;
+  if (last < 0) return false;
+  if ((line.getCell(last)?.getChars() ?? "").trim() !== "") return true;
+  // 右端の列が全角文字の 2 セル目
+  return last > 0 && lastColumnOf(line, last - 1) === last;
+}
+
+/**
+ * リンクの範囲が、折り返しをまたいでいるかもしれないか。
+ *
+ * 折り返した長いパスは、表示行ごとに見ると手前だけで別の有効なパスに見えることがある
+ * (`a/foo.ts` + `x` → `a/foo.ts`)。そのまま開くと別のファイルを開くので、行の右端に
+ * 届く範囲と、右端まで文字のある行に続いて左端から始まる範囲はリンクにしない。
+ * ghostty-web はスクロールバックの行の折り返しを持たず、tmux は自分で画面を描くので、
+ * 端末の折り返しの印 (`isWrapped`) には頼らない
+ */
+export function mayCrossLineWrap(
+  range: { startX: number; endX: number },
+  line: LineLike,
+  previousLine: LineLike | undefined
+): boolean {
+  if (lastColumnOf(line, range.endX) >= line.length - 1) return true;
+  return (
+    range.startX === 0 &&
+    previousLine !== undefined &&
+    endsAtRightEdge(previousLine)
+  );
+}

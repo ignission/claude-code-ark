@@ -25,7 +25,8 @@
  * ## まだ持たないもの
  *
  * - localhost の URL を Ark の中のブラウザで開く (`ark:open-url`)
- * - 折り返しで 2 行以上にまたがるパスと URL の検出
+ * - 折り返しで 2 行以上にまたがるパスと URL の検出 (ファイルパスは、またいでいるかも
+ *   しれないものをリンクにしない。`mayCrossLineWrap`)
  *
  * ## 開いたままの端末
  *
@@ -44,7 +45,11 @@ import {
 } from "react";
 import { m } from "@/lib/i18n";
 import { findTerminalFileLinks } from "@/lib/terminal-file-links";
-import { readTerminalLine, toCellRange } from "@/lib/terminal-line-text";
+import {
+  mayCrossLineWrap,
+  readTerminalLine,
+  toCellRange,
+} from "@/lib/terminal-line-text";
 import {
   createWheelAccumulator,
   encodeSgrWheel,
@@ -299,14 +304,15 @@ export function GhosttyTerminal({
         provideLinks(y, callback) {
           const bufferLine = t.buffer.active.getLine(y);
           if (!bufferLine) return callback(undefined);
+          const previousLine =
+            y > 0 ? t.buffer.active.getLine(y - 1) : undefined;
           const lineText = readTerminalLine(bufferLine);
-          const links: ILink[] = findTerminalFileLinks(lineText.text).map(
+          const links: ILink[] = findTerminalFileLinks(lineText.text).flatMap(
             link => {
-              const { startX, endX } = toCellRange(
-                lineText,
-                link.start,
-                link.end
-              );
+              const range = toCellRange(lineText, link.start, link.end);
+              // 折り返した長いパスの一部を、別のファイルとして開かない
+              if (mayCrossLineWrap(range, bufferLine, previousLine)) return [];
+              const { startX, endX } = range;
               return {
                 text: link.path,
                 range: { start: { x: startX, y }, end: { x: endX, y } },

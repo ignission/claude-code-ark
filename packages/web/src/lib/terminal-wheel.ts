@@ -43,6 +43,8 @@ export function createWheelAccumulator(
   return {
     /** 移動量 (px、下へが正) を足し、送る報告の向きと回数を返す */
     add(deltaY: number): { direction: "up" | "down"; count: number } | null {
+      // 縦に動かないイベント (横だけのホイールやスワイプ) では、端数をそのまま持ち越す
+      if (deltaY === 0) return null;
       // 向きが変わったら、前の向きの端数は捨てる
       if (pending !== 0 && Math.sign(pending) !== Math.sign(deltaY)) {
         pending = 0;
