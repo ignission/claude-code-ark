@@ -72,6 +72,9 @@ vi.mock("sonner", () => ({ toast: toastDoubles }));
 vi.mock("./SplitChatPane", async () => {
   const { useImperativeHandle } = await import("react");
   return {
+    LastReplyCard: (props: { reply: { text: string } }) => (
+      <div data-testid="last-reply">{props.reply.text}</div>
+    ),
     SplitChatPane: (props: ObservedChatProps) => {
       testDoubles.splitChatPane(props);
       useImperativeHandle(props.ref, () => ({
@@ -499,6 +502,41 @@ describe("MobileSessionView の会話の地図", () => {
         '[data-testid="conversation-map"] [data-testid="diagram-pane"]'
       )
     ).not.toBeNull();
+  });
+
+  it("地図を出している間は、地図の上にClaudeの最後の返答を出す", () => {
+    testDoubles.conversationMap = true;
+    const container = mount(<MobileSessionView {...makeProps()} />);
+    expect(container.querySelector('[data-testid="last-reply"]')).toBeNull();
+    act(() =>
+      latestChatProps().onEventsChange?.(
+        [
+          { id: "u1", kind: "user-input", text: "質問" },
+          { id: "a1", kind: "assistant-text", text: "答え", endTurn: true },
+        ],
+        true
+      )
+    );
+    const chat = container.querySelector('[data-testid="chat-pane"]');
+    const reply = chat?.querySelector('[data-testid="last-reply"]');
+    const map = chat?.querySelector('[data-testid="conversation-map"]');
+    expect(reply?.textContent).toBe("答え");
+    expect(
+      reply && map
+        ? reply.compareDocumentPosition(map) & Node.DOCUMENT_POSITION_FOLLOWING
+        : 0
+    ).toBeTruthy();
+  });
+
+  it("地図が無ければ、返答があっても地図の上の返答は出さない (履歴の中にある)", () => {
+    const container = mount(<MobileSessionView {...makeProps()} />);
+    act(() =>
+      latestChatProps().onEventsChange?.(
+        [{ id: "a1", kind: "assistant-text", text: "答え", endTurn: true }],
+        true
+      )
+    );
+    expect(container.querySelector('[data-testid="last-reply"]')).toBeNull();
   });
 });
 

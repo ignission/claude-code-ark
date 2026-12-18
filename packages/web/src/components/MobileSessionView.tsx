@@ -44,8 +44,10 @@
  * 音声モード (iPhone) は会話モードの1タップ操作から入る。状態は useVoiceMode、画面は
  * VoiceModeOverlay。JSONL の購読は増やさず、会話ビューのイベント列を onEventsChange で受け取る。
  *
- * いまの会話の地図があれば、会話モードの履歴の代わりに地図を出す (PCと同じ形。地図かどうかの
- * 決まりは useConversationMap.ts)。浮かぶ入力欄まわりはそのまま残し、全文は端末で読む。
+ * いまの会話の地図があれば、会話モードの履歴の代わりに地図を出し、その上にClaudeの最後の返答だけを
+ * 出す (PCと同じ形。地図かどうかの決まりは useConversationMap.ts、どの返答かは last-reply.ts)。
+ * 返答は高さの上限を付けて中でスクロールさせ、地図を押し出さない。浮かぶ入力欄まわりはそのまま
+ * 残し、ほかの履歴は端末で読む。
  */
 
 import {
@@ -110,6 +112,7 @@ import { readClipboardImages } from "@/lib/clipboard-images";
 import { FLOATING_BAR_BOTTOM } from "@/lib/floating-composer";
 import { m } from "@/lib/i18n";
 import type { JsonlParsedEvent } from "@/lib/jsonl-event-parser";
+import { type LastReply, lastReplyOf, sameLastReply } from "@/lib/last-reply";
 import {
   deleteSessionDescription,
   resolveSessionHeaderLabels,
@@ -149,7 +152,11 @@ import { HtmlViewerPane } from "./HtmlViewerPane";
 import { MessageShortcutManagerDialog } from "./MessageShortcutManagerDialog";
 import { MobileQuickActionRow } from "./MobileQuickActionRow";
 import { MobileSessionViewModeToggle } from "./MobileSessionViewModeToggle";
-import { SplitChatPane, type SplitChatPaneHandle } from "./SplitChatPane";
+import {
+  LastReplyCard,
+  SplitChatPane,
+  type SplitChatPaneHandle,
+} from "./SplitChatPane";
 import { StatusChip } from "./StatusChip";
 import type { ViewerTab } from "./TerminalPane";
 import { ViewerTabBar } from "./ViewerTabBar";
@@ -433,11 +440,15 @@ export function MobileSessionView({
   const [conversationStartMs, setConversationStartMs] = useState<number | null>(
     null
   );
+  // 地図の上に出す最後の返答。同じ返答なら state を替えない (イベント列が届くたびに描画し直させない)
+  const [lastReply, setLastReply] = useState<LastReply | null>(null);
   const pushVoiceEvents = voice.pushEvents;
   const handleChatEvents = useCallback(
     (events: JsonlParsedEvent[], hasSnapshot: boolean) => {
       pushVoiceEvents(events, hasSnapshot);
       setConversationStartMs(conversationStartOf(events));
+      const next = lastReplyOf(events);
+      setLastReply(prev => (sameLastReply(prev, next) ? prev : next));
     },
     [pushVoiceEvents]
   );
@@ -1179,22 +1190,32 @@ export function MobileSessionView({
             hideLog={showConversationMap}
             logReplacement={
               showConversationMap ? (
-                <div
-                  data-testid="conversation-map"
-                  className="flex min-h-0 flex-1 flex-col"
-                >
-                  <DiagramPane
-                    embedded
-                    socket={socket}
-                    isConnected={isConnected}
-                    listDiagrams={listDiagrams}
-                    deleteDiagram={deleteDiagram}
-                    sessionId={session.id}
-                    worktreePath={session.worktreePath}
-                    relPath={CONVERSATION_MAP_REL_PATH}
-                    onSelectDiagram={onSelectDiagram}
-                  />
-                </div>
+                <>
+                  {/* 最後の返答。地図の上に置き、長ければ中でスクロールする */}
+                  {lastReply && (
+                    <LastReplyCard
+                      reply={lastReply}
+                      sessionId={session.id}
+                      className="min-h-16 max-h-[40%] shrink border-b border-border bg-background"
+                    />
+                  )}
+                  <div
+                    data-testid="conversation-map"
+                    className="flex min-h-0 flex-1 flex-col"
+                  >
+                    <DiagramPane
+                      embedded
+                      socket={socket}
+                      isConnected={isConnected}
+                      listDiagrams={listDiagrams}
+                      deleteDiagram={deleteDiagram}
+                      sessionId={session.id}
+                      worktreePath={session.worktreePath}
+                      relPath={CONVERSATION_MAP_REL_PATH}
+                      onSelectDiagram={onSelectDiagram}
+                    />
+                  </div>
+                </>
               ) : undefined
             }
           />

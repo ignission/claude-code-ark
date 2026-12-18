@@ -17,6 +17,7 @@ interface ObservedChatProps {
   awaitingText?: string;
   liveTail?: string;
   onOpenTerminal?: () => void;
+  onEventsChange?: (events: unknown[], hasSnapshot: boolean) => void;
   hideLog?: boolean;
 }
 
@@ -40,6 +41,14 @@ vi.mock("../hooks/useConversationMap", () => ({
 }));
 
 vi.mock("./SplitChatPane", () => ({
+  LastReplyCard: (props: { reply: { text: string; endTurn: boolean } }) => (
+    <div
+      data-testid="last-reply"
+      data-end-turn={props.reply.endTurn ? "" : undefined}
+    >
+      {props.reply.text}
+    </div>
+  ),
   SplitChatPane: (props: ObservedChatProps) => {
     testDoubles.splitChatPane(props);
     // 帯 (端末を開くボタン) と入力欄だけを持つ代役
@@ -1691,5 +1700,37 @@ describe("PC 会話の地図", () => {
     expect(toggle?.getAttribute("aria-pressed")).toBe("false");
     expect(chat()).not.toBeNull();
     expect(chat()?.hasAttribute("data-hide-log")).toBe(false);
+  });
+
+  it("地図を出している間は、地図の上にClaudeの最後の返答を出す", () => {
+    testDoubles.conversationMap = true;
+    const session = makeSession("map-reply");
+    const container = mount(paneSection(session, true));
+    // 返答がまだ無ければ地図だけ
+    expect(container.querySelector('[data-testid="last-reply"]')).toBeNull();
+    act(() =>
+      latestChatProps("map-reply").onEventsChange?.(
+        [
+          { id: "u1", kind: "user-input", text: "質問" },
+          { id: "a1", kind: "assistant-text", text: "答え", endTurn: true },
+        ],
+        true
+      )
+    );
+    const reply = container.querySelector('[data-testid="last-reply"]');
+    expect(reply?.textContent).toBe("答え");
+    const map = container.querySelector('[data-testid="conversation-map"]');
+    // 返答は地図より前 (上) に置く
+    expect(
+      reply && map
+        ? reply.compareDocumentPosition(map) & Node.DOCUMENT_POSITION_FOLLOWING
+        : 0
+    ).toBeTruthy();
+    // 地図を隠して履歴に戻したら、返答のカードも出さない (履歴の中にあるため)
+    const toggle = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="地図"]'
+    );
+    act(() => toggle?.click());
+    expect(container.querySelector('[data-testid="last-reply"]')).toBeNull();
   });
 });

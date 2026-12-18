@@ -106,6 +106,7 @@ import {
 } from "@/lib/floating-composer";
 import { m } from "@/lib/i18n";
 import type { JsonlParsedEvent } from "@/lib/jsonl-event-parser";
+import type { LastReply } from "@/lib/last-reply";
 import { splitTextWithUrls } from "@/lib/linkify";
 import { isMermaidCodeClass } from "@/lib/mermaid-block-utils";
 import { type NextAction, pendingNextActions } from "@/lib/next-actions";
@@ -190,7 +191,7 @@ interface SplitChatPaneProps {
   onEventsChange?: (events: JsonlParsedEvent[], hasSnapshot: boolean) => void;
   /**
    * 会話の履歴を出さず、入力欄まわり (質問のカード、作業中の表示、端末の帯、入力欄) だけにする。
-   * PCで会話の地図を出している間に使う。全文は端末で読む。購読とスクロールの状態はそのまま持つ。
+   * 会話の地図を出している間に使う。最後の返答は地図の上に出し (LastReplyCard)、ほかの履歴は端末で読む。購読とスクロールの状態はそのまま持つ。
    * 次の一手は地図の中に出るので、入力欄の上には出さない (ボードへ渡すのは続ける)
    */
   hideLog?: boolean;
@@ -722,6 +723,40 @@ function AssistantTextCard({
     </div>
   );
 }
+
+/**
+ * 会話の地図の上に出す、Claudeの最後の返答 (どれを出すかの決まりは last-reply.ts)。
+ * 本文はチャットと同じ Markdown の描画にする。高さの上限とスクロールは className で呼び出し側が決める
+ * (返答が長くても地図を画面から押し出さないため)。返答が替わったらスクロールを先頭へ戻す。
+ * 親は端末の画面末尾が届くたびに描画し直すので、メモ化して Markdown の描画を巻き込まない
+ */
+export const LastReplyCard = memo(function LastReplyCard({
+  reply,
+  sessionId,
+  className,
+}: {
+  reply: LastReply;
+  sessionId: string;
+  className?: string;
+}) {
+  return (
+    <section
+      key={reply.id}
+      data-testid="last-reply"
+      aria-label={m.chat.messages.lastReply}
+      className={cn("overflow-y-auto", className)}
+    >
+      <div className="sticky top-0 z-10 bg-inherit px-4 pt-2 text-xs font-medium text-muted-foreground">
+        {reply.endTurn
+          ? m.chat.messages.lastReply
+          : m.chat.messages.lastReplyInProgress}
+      </div>
+      <div className="mx-auto w-full max-w-[760px]">
+        <AssistantTextCard text={reply.text} sessionId={sessionId} />
+      </div>
+    </section>
+  );
+});
 
 /** /compact 実行で会話が要約されたことを示すセパレータ */
 function CompactMarkerCard() {
