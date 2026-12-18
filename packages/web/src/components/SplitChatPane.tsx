@@ -739,17 +739,18 @@ export const LastReplyCard = memo(function LastReplyCard({
   sessionId: string;
   className?: string;
 }) {
+  const label = reply.endTurn
+    ? m.chat.messages.lastReply
+    : m.chat.messages.lastReplyInProgress;
   return (
     <section
       key={reply.id}
       data-testid="last-reply"
-      aria-label={m.chat.messages.lastReply}
+      aria-label={label}
       className={cn("overflow-y-auto", className)}
     >
       <div className="sticky top-0 z-10 bg-inherit px-4 pt-2 text-xs font-medium text-muted-foreground">
-        {reply.endTurn
-          ? m.chat.messages.lastReply
-          : m.chat.messages.lastReplyInProgress}
+        {label}
       </div>
       <div className="mx-auto w-full max-w-[760px]">
         <AssistantTextCard text={reply.text} sessionId={sessionId} />

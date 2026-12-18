@@ -12,7 +12,10 @@
  *   途中の文には、カードの見出しで途中であることを示す (`endTurn` を見る)
  * - ユーザーが次の発言を送っても、Claudeが新しい文を書くまでは前の返答を出したままにする
  *   (送ったあとも、答えていた返答を読み返せるように)
- * - 読み込んだ列に返答が無ければ何も出さない (地図だけになる)
+ * - 読み込んだ列に返答が無ければ何も出さない (地図だけになる)。ただし一度出した返答は、列から返答が
+ *   消えても残す (nextLastReply)。再接続の snapshot が返答を含まない末尾だけのときや、セッションを
+ *   選び直して列が空になったときに、カードが一瞬消えないように。地図は会話の最初の行から古さを決めるので、
+ *   `/clear` で前の会話の返答が残っても、前の会話の地図と一緒には出ない (useConversationMap.ts)
  */
 
 import type { JsonlParsedEvent } from "./jsonl-event-parser";
@@ -37,7 +40,19 @@ export function lastReplyOf(
   return null;
 }
 
-/** 同じ返答なら前の値を返す (イベント列が届くたびに描画し直させない) */
+/**
+ * イベント列が変わったときの、次に出す返答。列に返答が無ければ前の返答を残し、
+ * 同じ返答なら前の値を返す (イベント列が届くたびに描画し直させない)
+ */
+export function nextLastReply(
+  prev: LastReply | null,
+  next: LastReply | null
+): LastReply | null {
+  if (next === null) return prev;
+  return sameLastReply(prev, next) ? prev : next;
+}
+
+/** 同じ返答か */
 export function sameLastReply(
   a: LastReply | null,
   b: LastReply | null

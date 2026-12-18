@@ -100,7 +100,7 @@ import {
 import { useStableCallback } from "../hooks/useStableCallback";
 import { focusInput } from "../lib/focus-input";
 import type { JsonlParsedEvent } from "../lib/jsonl-event-parser";
-import { type LastReply, lastReplyOf, sameLastReply } from "../lib/last-reply";
+import { type LastReply, lastReplyOf, nextLastReply } from "../lib/last-reply";
 import {
   inputBarToggleLabel,
   resolveSessionHeaderLabels,
@@ -484,8 +484,7 @@ export function SplitViewPane(props: SplitViewPaneProps) {
   const [lastReply, setLastReply] = useState<LastReply | null>(null);
   const handleChatEvents = useCallback((events: JsonlParsedEvent[]) => {
     setConversationStartMs(conversationStartOf(events));
-    const next = lastReplyOf(events);
-    setLastReply(prev => (sameLastReply(prev, next) ? prev : next));
+    setLastReply(prev => nextLastReply(prev, lastReplyOf(events)));
   }, []);
   const conversationMap = useConversationMap({
     socket: props.socket,

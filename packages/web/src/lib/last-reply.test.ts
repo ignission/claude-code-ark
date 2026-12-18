@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { JsonlParsedEvent } from "./jsonl-event-parser";
-import { lastReplyOf, sameLastReply } from "./last-reply";
+import { lastReplyOf, nextLastReply, sameLastReply } from "./last-reply";
 
 const user = (id: string, text: string): JsonlParsedEvent => ({
   id,
@@ -69,5 +69,18 @@ describe("sameLastReply", () => {
     expect(sameLastReply(a, { ...a, text: "y" })).toBe(false);
     expect(sameLastReply(null, null)).toBe(true);
     expect(sameLastReply(a, null)).toBe(false);
+  });
+});
+
+describe("nextLastReply", () => {
+  const a = { id: "a1", text: "x", endTurn: true };
+  it("列に返答が無くなっても、前の返答を残す", () => {
+    expect(nextLastReply(a, null)).toBe(a);
+    expect(nextLastReply(null, null)).toBeNull();
+  });
+  it("同じ返答なら前の値を、違えば新しい値を返す", () => {
+    expect(nextLastReply(a, { ...a })).toBe(a);
+    const b = { id: "a2", text: "y", endTurn: false };
+    expect(nextLastReply(a, b)).toBe(b);
   });
 });

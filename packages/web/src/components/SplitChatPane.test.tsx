@@ -1482,6 +1482,7 @@ describe("LastReplyCard", () => {
     );
     const card = container.querySelector('[data-testid="last-reply"]');
     expect(card?.textContent).toContain("Claudeの返答 (作業の途中)");
+    expect(card?.getAttribute("aria-label")).toBe("Claudeの返答 (作業の途中)");
     expect(card?.textContent).not.toContain("Claudeの最後の返答");
   });
 });

@@ -112,7 +112,7 @@ import { readClipboardImages } from "@/lib/clipboard-images";
 import { FLOATING_BAR_BOTTOM } from "@/lib/floating-composer";
 import { m } from "@/lib/i18n";
 import type { JsonlParsedEvent } from "@/lib/jsonl-event-parser";
-import { type LastReply, lastReplyOf, sameLastReply } from "@/lib/last-reply";
+import { type LastReply, lastReplyOf, nextLastReply } from "@/lib/last-reply";
 import {
   deleteSessionDescription,
   resolveSessionHeaderLabels,
@@ -447,8 +447,7 @@ export function MobileSessionView({
     (events: JsonlParsedEvent[], hasSnapshot: boolean) => {
       pushVoiceEvents(events, hasSnapshot);
       setConversationStartMs(conversationStartOf(events));
-      const next = lastReplyOf(events);
-      setLastReply(prev => (sameLastReply(prev, next) ? prev : next));
+      setLastReply(prev => nextLastReply(prev, lastReplyOf(events)));
     },
     [pushVoiceEvents]
   );
@@ -1191,12 +1190,13 @@ export function MobileSessionView({
             logReplacement={
               showConversationMap ? (
                 <>
-                  {/* 最後の返答。地図の上に置き、長ければ中でスクロールする */}
+                  {/* 最後の返答。地図の上に置き、長ければ中でスクロールする。最小の高さは付けない
+                      (狭い画面でも地図に6割を残す) */}
                   {lastReply && (
                     <LastReplyCard
                       reply={lastReply}
                       sessionId={session.id}
-                      className="min-h-16 max-h-[40%] shrink border-b border-border bg-background"
+                      className="min-h-0 max-h-[40%] shrink border-b border-border bg-background"
                     />
                   )}
                   <div
