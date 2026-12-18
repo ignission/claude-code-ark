@@ -1,7 +1,7 @@
 /**
  * 会話の地図 (Claude が毎ターン描き直す `conversation-map.diagram.html`) が、いまの会話のものとして
- * あるかを返す。あれば会話の履歴の代わりに地図を出し、その上にClaudeの最後の返答だけを出す
- * (PCは SplitViewPane.tsx、モバイルは MobileSessionView.tsx の会話モード。どの返答かは last-reply.ts)。
+ * あるかを返す。あれば会話の履歴の代わりに地図を出す (PCは SplitViewPane.tsx、モバイルは
+ * MobileSessionView.tsx の会話モード)。最後の返答は地図の中に出す (last-reply.ts)。
  *
  * 地図はworktreeに残るので、`/clear` のあとや同じworktreeの次の会話では前の会話の地図が残る。
  * 読み込んだ会話の最初の行より後に書かれた地図だけを、いまの会話のものとみなす。会話を途中から

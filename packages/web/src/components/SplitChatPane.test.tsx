@@ -4,13 +4,10 @@ import type { ManagedSession, SlashCommandInfo } from "@ark/shared";
 import { act, type ComponentProps, createRef, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getBoardLastReply } from "@/lib/board-last-reply-store";
 import { getBoardNextActions } from "@/lib/board-next-actions-store";
 import { requestChatDraft, takeChatDraft } from "@/lib/chat-draft-store";
-import {
-  LastReplyCard,
-  SplitChatPane,
-  type SplitChatPaneHandle,
-} from "./SplitChatPane";
+import { SplitChatPane, type SplitChatPaneHandle } from "./SplitChatPane";
 
 type ChatSocket = NonNullable<ComponentProps<typeof SplitChatPane>["socket"]>;
 
@@ -1455,34 +1452,41 @@ describe("SplitChatPane: リポジトリメンション", () => {
   });
 });
 
-describe("LastReplyCard", () => {
-  it("最後の返答の本文をチャットと同じ Markdown で描き、見出しで最後の返答と示す", () => {
-    const container = mount(
-      <LastReplyCard
-        reply={{ id: "a1", text: "**結論**です\n\n- 1つ目", endTurn: true }}
-        sessionId="s1"
-        className="max-h-[30%]"
-      />
-    );
-    const card = container.querySelector('[data-testid="last-reply"]');
-    expect(card?.querySelector("strong")?.textContent).toBe("結論");
-    expect(card?.querySelector("li")?.textContent).toBe("1つ目");
-    expect(card?.textContent).toContain("Claudeの最後の返答");
-    // 高さの上限は呼び出し側が決め、中でスクロールさせる
-    expect(card?.className).toContain("max-h-[30%]");
-    expect(card?.className).toContain("overflow-y-auto");
-  });
+describe("SplitChatPane: ボードへ渡す最後の返答", () => {
+  const assistant = (uuid: string, text: string, stop: string) =>
+    line({
+      type: "assistant",
+      uuid,
+      message: {
+        role: "assistant",
+        stop_reason: stop,
+        content: [{ type: "text", text }],
+      },
+    });
 
-  it("作業の途中の文なら、見出しで途中と示す", () => {
-    const container = mount(
-      <LastReplyCard
-        reply={{ id: "a2", text: "ファイルを読みます", endTurn: false }}
-        sessionId="s1"
-      />
+  it("主系列の最後の返答を Markdown の HTML にして置き、アンマウントで消す", () => {
+    const { emitServer } = renderChat();
+    act(() =>
+      emitServer("session:jsonl-snapshot", {
+        sessionId: "s1",
+        lines: [
+          line({
+            type: "user",
+            uuid: "u1",
+            message: { role: "user", content: "質問" },
+          }),
+          assistant("a1", "途中です", "tool_use"),
+          assistant("a2", "**答え**です", "end_turn"),
+        ],
+      })
     );
-    const card = container.querySelector('[data-testid="last-reply"]');
-    expect(card?.textContent).toContain("Claudeの返答 (作業の途中)");
-    expect(card?.getAttribute("aria-label")).toBe("Claudeの返答 (作業の途中)");
-    expect(card?.textContent).not.toContain("Claudeの最後の返答");
+    const reply = getBoardLastReply("s1");
+    expect(reply?.endTurn).toBe(true);
+    expect(reply?.html).toContain("<strong>答え</strong>");
+    for (const { root, container } of mountedRoots.splice(0)) {
+      act(() => root.unmount());
+      container.remove();
+    }
+    expect(getBoardLastReply("s1")).toBeNull();
   });
 });

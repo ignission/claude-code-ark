@@ -3,9 +3,8 @@
  *
  * 左のパネルは会話 (SplitChatPane) を出す。いまの会話の地図 (Claude が毎ターン描き直す
  * `conversation-map.diagram.html`) があれば、会話の履歴を隠して地図を出し、その下に入力欄まわり
- * (質問のカード、作業中の表示、端末の帯、入力欄) だけを置く。地図の上にはClaudeの最後の返答だけを
- * 出す (どれを出すかは last-reply.ts)。会話の現在地を地図で見て、ほかの履歴が要るときは端末で読む。
- * 返答には高さの上限を付けて中でスクロールさせ、地図を押し出さない。地図かどうかの決まりは
+ * (質問のカード、作業中の表示、端末の帯、入力欄) だけを置く。会話の現在地を地図で見て、
+ * Claudeの最後の返答は地図の中で読み (last-reply.ts)、ほかの履歴が要るときは端末で読む。地図かどうかの決まりは
  * useConversationMap.ts、上部バーの「地図」で隠せる。モバイルは MobileSessionView.tsx の
  * 会話モードで同じ形にする。
  * 端末 (ttyd) は左のパネルの中には置かず、
@@ -100,7 +99,6 @@ import {
 import { useStableCallback } from "../hooks/useStableCallback";
 import { focusInput } from "../lib/focus-input";
 import type { JsonlParsedEvent } from "../lib/jsonl-event-parser";
-import { type LastReply, lastReplyOf, nextLastReply } from "../lib/last-reply";
 import {
   inputBarToggleLabel,
   resolveSessionHeaderLabels,
@@ -115,7 +113,7 @@ import { FloatingTerminal } from "./FloatingTerminal";
 import { MessageShortcutManagerDialog } from "./MessageShortcutManagerDialog";
 import { MessageShortcutQuickButton } from "./MessageShortcutQuickButton";
 import { SessionHeaderMenu } from "./SessionHeaderMenu";
-import { LastReplyCard, SplitChatPane } from "./SplitChatPane";
+import { SplitChatPane } from "./SplitChatPane";
 import { StatusChip } from "./StatusChip";
 import {
   TerminalPane,
@@ -480,11 +478,8 @@ export function SplitViewPane(props: SplitViewPaneProps) {
   const [conversationStartMs, setConversationStartMs] = useState<number | null>(
     null
   );
-  // 地図の上に出す最後の返答。同じ返答なら state を替えない (イベント列が届くたびに描画し直させない)
-  const [lastReply, setLastReply] = useState<LastReply | null>(null);
   const handleChatEvents = useCallback((events: JsonlParsedEvent[]) => {
     setConversationStartMs(conversationStartOf(events));
-    setLastReply(prev => nextLastReply(prev, lastReplyOf(events)));
   }, []);
   const conversationMap = useConversationMap({
     socket: props.socket,
@@ -759,15 +754,6 @@ export function SplitViewPane(props: SplitViewPaneProps) {
             </div>
           </header>
 
-          {/* 最後の返答。地図の上に置き、長ければ中でスクロールする。地図の高さ (min-h-40) を
-              残すため、窓が狭ければ返答のほうから縮める */}
-          {showConversationMap && lastReply && (
-            <LastReplyCard
-              reply={lastReply}
-              sessionId={props.session.id}
-              className="min-h-16 max-h-[30%] shrink border-b border-border bg-background"
-            />
-          )}
           {/* 会話の地図。チャットの上に置き、チャットはその下に縮める */}
           {showConversationMap && (
             <div

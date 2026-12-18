@@ -17,6 +17,8 @@
  *
  * 図の `data-ark-next` には、入力欄の上にいま出ている次の一手を層が並べる。中身と押したときの
  * 送り方は入力欄 (SplitChatPane.tsx) が board-next-actions-store.ts に置いたもの。
+ * 図の `data-ark-last-reply` には、会話ビューが board-last-reply-store.ts に置いたClaudeの最後の返答を
+ * 層が描く (会話の地図は履歴の代わりに出るので、返答を地図の中で読めるようにする)。
  */
 import type {
   ClientToServerEvents,
@@ -52,6 +54,11 @@ import {
   pngDataUrlToBlob,
   readDiagramCopyMessage,
 } from "@/lib/board-copy-image";
+import {
+  boardLastReplyMessage,
+  getBoardLastReply,
+  subscribeBoardLastReply,
+} from "@/lib/board-last-reply-store";
 import {
   boardNextActionsMessage,
   getBoardNextActions,
@@ -575,6 +582,21 @@ export function DiagramPane({
     portRef.current?.postMessage(boardNextActionsMessage(nextActions));
   }, [nextActions]);
 
+  // 会話ビューが選んだ最後の返答。変わったら図の層へ送り直す
+  const lastReply = useSyncExternalStore(
+    subscribeBoardLastReply,
+    () => getBoardLastReply(sessionId),
+    () => null
+  );
+  const sendLastReply = useCallback(() => {
+    portRef.current?.postMessage(
+      boardLastReplyMessage(getBoardLastReply(targetRef.current.sessionId))
+    );
+  }, []);
+  useEffect(() => {
+    portRef.current?.postMessage(boardLastReplyMessage(lastReply));
+  }, [lastReply]);
+
   const handleBoardTodoAction = useCallback((id: string, action: string) => {
     const todos = boardTodosRef.current;
     if (!todos) return;
@@ -946,6 +968,7 @@ export function DiagramPane({
       sentTodoStateRef.current = null;
       sendTodoState();
       sendNextActions();
+      sendLastReply();
       // 同じ図の読み直しなら、見ていた場所へ戻す
       if (scrollPositionRef.current) {
         channel.port1.postMessage({
@@ -954,7 +977,14 @@ export function DiagramPane({
         });
       }
     },
-    [html, settleCopy, handleBoardTodoAction, sendTodoState, sendNextActions]
+    [
+      html,
+      settleCopy,
+      handleBoardTodoAction,
+      sendTodoState,
+      sendNextActions,
+      sendLastReply,
+    ]
   );
 
   // await を挟まずにクリップボードへ書き始める (Safari はクリックから切れると拒む)
