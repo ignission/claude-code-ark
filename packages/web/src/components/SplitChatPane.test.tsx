@@ -4,6 +4,7 @@ import type { ManagedSession, SlashCommandInfo } from "@ark/shared";
 import { act, type ComponentProps, createRef, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getBoardLastReply } from "@/lib/board-last-reply-store";
 import { getBoardNextActions } from "@/lib/board-next-actions-store";
 import { requestChatDraft, takeChatDraft } from "@/lib/chat-draft-store";
 import { SplitChatPane, type SplitChatPaneHandle } from "./SplitChatPane";
@@ -1448,5 +1449,44 @@ describe("SplitChatPane: リポジトリメンション", () => {
     press(textarea, "Enter");
 
     expect(onSendMessage).toHaveBeenCalledWith("@unknown を見て");
+  });
+});
+
+describe("SplitChatPane: ボードへ渡す最後の返答", () => {
+  const assistant = (uuid: string, text: string, stop: string) =>
+    line({
+      type: "assistant",
+      uuid,
+      message: {
+        role: "assistant",
+        stop_reason: stop,
+        content: [{ type: "text", text }],
+      },
+    });
+
+  it("主系列の最後の返答を置き、アンマウントで消す", () => {
+    const { emitServer } = renderChat();
+    act(() =>
+      emitServer("session:jsonl-snapshot", {
+        sessionId: "s1",
+        lines: [
+          line({
+            type: "user",
+            uuid: "u1",
+            message: { role: "user", content: "質問" },
+          }),
+          assistant("a1", "途中です", "tool_use"),
+          assistant("a2", "**答え**です", "end_turn"),
+        ],
+      })
+    );
+    const reply = getBoardLastReply("s1");
+    expect(reply?.endTurn).toBe(true);
+    expect(reply?.text).toBe("**答え**です");
+    for (const { root, container } of mountedRoots.splice(0)) {
+      act(() => root.unmount());
+      container.remove();
+    }
+    expect(getBoardLastReply("s1")).toBeNull();
   });
 });

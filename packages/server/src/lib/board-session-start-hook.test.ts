@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { BOARD_SESSION_CONTEXT } from "./board-session-start-hook.js";
+import {
+  BOARD_SESSION_CONTEXT,
+  BOARD_TURN_REMINDER,
+} from "./board-session-start-hook.js";
 
 describe("BOARD_SESSION_CONTEXT のボード", () => {
   it("書いた HTML を board_open で開け、形式は自由だと伝える", () => {
@@ -81,9 +84,18 @@ describe("BOARD_SESSION_CONTEXT の会話の地図", () => {
     );
     expect(BOARD_SESSION_CONTEXT).toContain("instead of adding to it");
     expect(BOARD_SESSION_CONTEXT).toContain("data-ark-next");
+    // 履歴を隠すので、最後の返答を地図の中に出させる (diagram-reply-layer.ts)
+    expect(BOARD_SESSION_CONTEXT).toContain("data-ark-last-reply");
     expect(BOARD_SESSION_CONTEXT).toContain("data-ark-todo");
     expect(BOARD_SESSION_CONTEXT).toContain("prefers-color-scheme");
     // 最初のターンや質問に答えただけのターンでも描かせる (描かないと地図の表示にならない)
     expect(BOARD_SESSION_CONTEXT).toContain("from the first turn on");
+  });
+});
+
+describe("BOARD_TURN_REMINDER", () => {
+  it("起動済みのセッションにも、地図の「いま」に置く目印を毎ターン伝える", () => {
+    expect(BOARD_TURN_REMINDER).toContain("data-ark-last-reply");
+    expect(BOARD_TURN_REMINDER).toContain("data-ark-next");
   });
 });

@@ -17,6 +17,7 @@ import { injectDiagramLinkLayer } from "./diagram-link-layer.js";
 import { injectDiagramNextLayer } from "./diagram-next-layer.js";
 import { DIAGRAM_DIR, resolveDiagramPath } from "./diagram-path.js";
 import { injectDiagramPinchLayer } from "./diagram-pinch-layer.js";
+import { injectDiagramReplyLayer } from "./diagram-reply-layer.js";
 import { injectDiagramScrollLayer } from "./diagram-scroll-layer.js";
 import { injectDiagramSketchLayer } from "./diagram-sketch-layer.js";
 import { injectDiagramTodoLayer } from "./diagram-todo-layer.js";
@@ -133,6 +134,7 @@ export async function readDiagram(
       injectDiagramSketchLayer,
       injectDiagramTodoLayer,
       injectDiagramNextLayer,
+      injectDiagramReplyLayer,
     ].reduce((html, inject) => inject(html), injectCsp(read.raw)),
   };
 }

@@ -46,6 +46,8 @@ export const chat: Messages["chat"] = {
     subagent: (count: number) =>
       `Subagent (${count} ${plural(count, "event", "events")})`,
     noHistory: "No history in this session yet",
+    lastReply: "Claude's last reply",
+    lastReplyInProgress: "Claude's reply (still working)",
   },
   awaiting: {
     title: "Claude is waiting for your input",

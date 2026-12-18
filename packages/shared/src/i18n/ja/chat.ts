@@ -40,6 +40,8 @@ export const chat = {
     toolCalls: (count: number) => `作業${count}件`,
     subagent: (count: number) => `サブエージェント (${count}件)`,
     noHistory: "このセッションの履歴はまだありません",
+    lastReply: "Claudeの最後の返答",
+    lastReplyInProgress: "Claudeの返答 (作業の途中)",
   },
   awaiting: {
     title: "Claudeが入力を求めています",

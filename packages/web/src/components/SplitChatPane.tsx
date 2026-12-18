@@ -87,6 +87,7 @@ import { useRepoMentions } from "@/hooks/useRepoMentions";
 import { useSessionJsonl } from "@/hooks/useSessionJsonl";
 import { useSlashCommands } from "@/hooks/useSlashCommands";
 import { type ActiveAuq, parseAuqInput } from "@/lib/ask-user-question-state";
+import { setBoardLastReply } from "@/lib/board-last-reply-store";
 import { setBoardNextActions } from "@/lib/board-next-actions-store";
 import { subscribeChatDraft, takeChatDraft } from "@/lib/chat-draft-store";
 import {
@@ -106,6 +107,7 @@ import {
 } from "@/lib/floating-composer";
 import { m } from "@/lib/i18n";
 import type { JsonlParsedEvent } from "@/lib/jsonl-event-parser";
+import { type LastReply, lastReplyOf, nextLastReply } from "@/lib/last-reply";
 import { splitTextWithUrls } from "@/lib/linkify";
 import { isMermaidCodeClass } from "@/lib/mermaid-block-utils";
 import { type NextAction, pendingNextActions } from "@/lib/next-actions";
@@ -190,7 +192,7 @@ interface SplitChatPaneProps {
   onEventsChange?: (events: JsonlParsedEvent[], hasSnapshot: boolean) => void;
   /**
    * 会話の履歴を出さず、入力欄まわり (質問のカード、作業中の表示、端末の帯、入力欄) だけにする。
-   * PCで会話の地図を出している間に使う。全文は端末で読む。購読とスクロールの状態はそのまま持つ。
+   * 会話の地図を出している間に使う。最後の返答は地図の中に出し (board-last-reply-store.ts)、ほかの履歴は端末で読む。購読とスクロールの状態はそのまま持つ。
    * 次の一手は地図の中に出るので、入力欄の上には出さない (ボードへ渡すのは続ける)
    */
   hideLog?: boolean;
@@ -697,7 +699,7 @@ function createMarkdownComponents(sessionId: string): Components {
   };
 }
 
-function AssistantTextCard({
+export function AssistantTextCard({
   text,
   sessionId,
 }: {
@@ -1501,6 +1503,22 @@ export function SplitChatPane({
   // built-in のスラッシュコマンドは JSONL に発言として残らないので、送った時点で
   // そのとき出ていた選択肢を答え済みにする。あとから届く別の next_actions はまた出る
   const nextActions = useMemo(() => pendingNextActions(events), [events]);
+
+  // Claudeの最後の返答を、ボードの図 (会話の地図の data-ark-last-reply) へ渡す。選び方は last-reply.ts。
+  // 列から返答が消えても (再接続の snapshot、非表示で列が空) 前の返答を残す
+  const [lastReply, setLastReply] = useState<LastReply | null>(null);
+  useEffect(() => {
+    setLastReply(prev => nextLastReply(prev, lastReplyOf(events)));
+  }, [events]);
+  useEffect(() => {
+    setBoardLastReply(
+      session.id,
+      lastReply
+        ? { id: lastReply.id, text: lastReply.text, endTurn: lastReply.endTurn }
+        : null
+    );
+  }, [session.id, lastReply]);
+  useEffect(() => () => setBoardLastReply(session.id, null), [session.id]);
   const [answeredNextActionsId, setAnsweredNextActionsId] = useState<
     string | null
   >(null);

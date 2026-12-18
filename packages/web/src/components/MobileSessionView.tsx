@@ -45,7 +45,8 @@
  * VoiceModeOverlay。JSONL の購読は増やさず、会話ビューのイベント列を onEventsChange で受け取る。
  *
  * いまの会話の地図があれば、会話モードの履歴の代わりに地図を出す (PCと同じ形。地図かどうかの
- * 決まりは useConversationMap.ts)。浮かぶ入力欄まわりはそのまま残し、全文は端末で読む。
+ * 決まりは useConversationMap.ts)。浮かぶ入力欄まわりはそのまま残す。Claudeの最後の返答は
+ * 地図の中に出し (last-reply.ts)、ほかの履歴は端末で読む。
  */
 
 import {

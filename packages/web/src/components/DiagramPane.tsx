@@ -17,6 +17,10 @@
  *
  * 図の `data-ark-next` には、入力欄の上にいま出ている次の一手を層が並べる。中身と押したときの
  * 送り方は入力欄 (SplitChatPane.tsx) が board-next-actions-store.ts に置いたもの。
+ * 図の `data-ark-last-reply` の位置には、会話ビューが board-last-reply-store.ts に置いたClaudeの最後の返答を
+ * iframe の外から重ねて描く (LastReplyOverlay.tsx)。会話の地図は履歴の代わりに出るので、返答を地図の中で
+ * 読めるようにする。図の中の層は目印の位置を知らせ、重ねた高さだけ場所を空ける。本文は図へ渡さない
+ * (理由は server の diagram-reply-layer.ts の冒頭)。
  */
 import type {
   ClientToServerEvents,
@@ -25,7 +29,7 @@ import type {
   ServerToClientEvents,
   Todo,
 } from "@ark/shared";
-import type { CSSProperties, RefObject } from "react";
+import type { CSSProperties, ReactNode, RefObject } from "react";
 import {
   useCallback,
   useEffect,
@@ -52,6 +56,13 @@ import {
   pngDataUrlToBlob,
   readDiagramCopyMessage,
 } from "@/lib/board-copy-image";
+import {
+  type BoardLastReplySlot,
+  boardLastReplySpaceMessage,
+  getBoardLastReply,
+  readBoardLastReplySlot,
+  subscribeBoardLastReply,
+} from "@/lib/board-last-reply-store";
 import {
   boardNextActionsMessage,
   getBoardNextActions,
@@ -94,6 +105,11 @@ import {
   readDiagramImageMessage,
 } from "./DiagramImageZoom";
 import { DiagramSwitcher } from "./DiagramSwitcher";
+import {
+  LAST_REPLY_MAX_HEIGHT_RATIO,
+  LastReplyOverlay,
+  lastReplyOverlayStyle,
+} from "./LastReplyOverlay";
 
 type TypedSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
 
@@ -250,6 +266,8 @@ interface DiagramViewportProps {
   /** 直近の拡大縮小の中心 (ピンチの位置)。位置が分からないときは null で、見えている範囲の中心を保つ */
   zoomAnchor?: RefObject<DiagramZoomPoint | null>;
   onIframeLoad: (event: React.SyntheticEvent<HTMLIFrameElement>) => void;
+  /** iframe の上に重ねるもの (最後の返答)。iframe と一緒にスクロールする */
+  overlay?: ReactNode;
 }
 
 export function DiagramViewport({
@@ -258,6 +276,7 @@ export function DiagramViewport({
   zoom,
   zoomAnchor,
   onIframeLoad,
+  overlay,
 }: DiagramViewportProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const appliedZoomRef = useRef(zoom);
@@ -307,7 +326,7 @@ export function DiagramViewport({
           zoom > 1 ? "overflow-auto" : "overflow-hidden"
         )}
       >
-        <div style={getDiagramZoomSizerStyle(zoom)}>
+        <div className="relative" style={getDiagramZoomSizerStyle(zoom)}>
           <iframe
             title={relPath}
             srcDoc={html}
@@ -316,6 +335,7 @@ export function DiagramViewport({
             style={getDiagramZoomStyle(zoom)}
             onLoad={onIframeLoad}
           />
+          {overlay}
         </div>
       </div>
     </div>
@@ -574,6 +594,25 @@ export function DiagramPane({
   useEffect(() => {
     portRef.current?.postMessage(boardNextActionsMessage(nextActions));
   }, [nextActions]);
+
+  // 会話ビューが選んだ最後の返答。図の目印の位置 (層が知らせる) に重ねて描く
+  const lastReply = useSyncExternalStore(
+    subscribeBoardLastReply,
+    () => getBoardLastReply(sessionId),
+    () => null
+  );
+  const [lastReplySlot, setLastReplySlot] = useState<BoardLastReplySlot | null>(
+    null
+  );
+  const [lastReplyHeight, setLastReplyHeight] = useState(0);
+  const showLastReply = lastReply !== null && lastReplySlot !== null;
+  // 重ねた高さだけ、図の目印に場所を空けさせる (重ねていなければ 0 で戻す)
+  const lastReplySpace = showLastReply ? lastReplyHeight : 0;
+  const lastReplySpaceRef = useRef(lastReplySpace);
+  lastReplySpaceRef.current = lastReplySpace;
+  useEffect(() => {
+    portRef.current?.postMessage(boardLastReplySpaceMessage(lastReplySpace));
+  }, [lastReplySpace]);
 
   const handleBoardTodoAction = useCallback((id: string, action: string) => {
     const todos = boardTodosRef.current;
@@ -843,6 +882,11 @@ export function DiagramPane({
         ) {
           return;
         }
+        const slot = readBoardLastReplySlot(event.data);
+        if (slot !== undefined) {
+          setLastReplySlot(slot);
+          return;
+        }
         if (isBoardNextPickMessage(event.data)) {
           const current = getBoardNextActions(targetRef.current.sessionId);
           const action = readBoardNextPick(event.data, current);
@@ -946,6 +990,11 @@ export function DiagramPane({
       sentTodoStateRef.current = null;
       sendTodoState();
       sendNextActions();
+      // 新しい文書の目印はまだ知らない。知らせが届くまで重ねない
+      setLastReplySlot(null);
+      channel.port1.postMessage(
+        boardLastReplySpaceMessage(lastReplySpaceRef.current)
+      );
       // 同じ図の読み直しなら、見ていた場所へ戻す
       if (scrollPositionRef.current) {
         channel.port1.postMessage({
@@ -1045,6 +1094,21 @@ export function DiagramPane({
               zoom={zoom}
               zoomAnchor={zoomAnchorRef}
               onIframeLoad={handleIframeLoad}
+              overlay={
+                lastReply && lastReplySlot ? (
+                  <div style={lastReplyOverlayStyle(lastReplySlot, zoom)}>
+                    <LastReplyOverlay
+                      reply={lastReply}
+                      sessionId={sessionId}
+                      maxHeight={
+                        lastReplySlot.viewportHeight *
+                        LAST_REPLY_MAX_HEIGHT_RATIO
+                      }
+                      onHeightChange={setLastReplyHeight}
+                    />
+                  </div>
+                ) : null
+              }
             />
           </div>
         )}
