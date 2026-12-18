@@ -123,6 +123,32 @@ describe("ボードの最後の返答", () => {
     ]);
   });
 
+  it("本文を選んでいる最中のクリックでは、遷移を止めるだけで開かない", () => {
+    document.body.innerHTML =
+      "<div data-ark-last-reply></div><p id='t'>選ぶ文</p>";
+    sendReply("a1", '<p><a href="src/app.ts">app</a></p>');
+    const range = document.createRange();
+    range.selectNodeContents(document.getElementById("t") as Node);
+    window.getSelection()?.addRange(range);
+    const link = shadowOf(
+      document.querySelector("[data-ark-last-reply]") as Element
+    )?.querySelector("a");
+    const event = new MouseEvent("click", { bubbles: true, cancelable: true });
+    link?.dispatchEvent(event);
+    window.getSelection()?.removeAllRanges();
+    expect(event.defaultPrevented).toBe(true);
+    expect(sent).toEqual([]);
+  });
+
+  it("図のスクリプトが目印の中身を空にしたら、描き直す", async () => {
+    document.body.innerHTML = "<div data-ark-last-reply></div>";
+    sendReply("a1", "<p>x</p>");
+    const target = document.querySelector("[data-ark-last-reply]") as Element;
+    target.innerHTML = "";
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(shadowOf(target)).not.toBeNull();
+  });
+
   it("中クリックでも親へ開く知らせを送る", () => {
     document.body.innerHTML = "<div data-ark-last-reply></div>";
     sendReply("a1", '<p><a href="https://example.com">x</a></p>');

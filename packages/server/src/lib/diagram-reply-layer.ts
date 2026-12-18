@@ -25,7 +25,8 @@ export const DIAGRAM_REPLY_LAYER_MARKER = "ark-diagram-reply-layer";
  * - `data-ark-last-reply` を付けた要素が無ければ何もしない。地図の外にも出さない (返答を地図と別に
  *   出すと、地図と分かれて見える)。古い地図は Claude が次に描き直すときに目印を置く
  *   (毎ターンの念押しで頼む。board-session-start-hook.ts)。SVG の要素には足さない (中に足した HTML は描かれない)
- * - 図のスクリプトが目印の要素を差し替えたり足したりしたら、覚えている返答で描き直す
+ * - 図のスクリプトが目印の要素を差し替えたり足したり、中身を空にしたりしたら、覚えている返答で描き直す
+ * - 本文を選んでいる最中のクリックではリンクを開かない (リンク層と同じ)
  */
 export const REPLY_LAYER = `<script id="${DIAGRAM_REPLY_LAYER_MARKER}">
 (function(){
@@ -51,6 +52,12 @@ export const REPLY_LAYER = `<script id="${DIAGRAM_REPLY_LAYER_MARKER}">
     var hosts=document.querySelectorAll("["+HOST_ATTR+"]");
     for(var i=0;i<hosts.length;i++)if(hosts[i].parentNode)hosts[i].parentNode.removeChild(hosts[i]);
   }
+  function hasTextSelection(){
+    try{
+      var sel=window.getSelection?window.getSelection():null;
+      return !!(sel&&sel.isCollapsed===false&&String(sel).length>0);
+    }catch(e){return false;}
+  }
   function onActivate(event){
     var target=event.target&&event.target.closest?event.target.closest("a[href]"):null;
     if(!target)return;
@@ -58,6 +65,8 @@ export const REPLY_LAYER = `<script id="${DIAGRAM_REPLY_LAYER_MARKER}">
     if(href==null||href.charAt(0)==="#")return;
     event.preventDefault();
     event.stopPropagation();
+    // A click that ends a selection on a link must not open it (as in the link layer)
+    if(hasTextSelection())return;
     if(port)port.postMessage({type:"ark:diagram-open-link",href:href});
   }
   function content(root){
@@ -94,6 +103,8 @@ export const REPLY_LAYER = `<script id="${DIAGRAM_REPLY_LAYER_MARKER}">
         for(var j=0;j<lists[l].length;j++){
           var n=lists[l][j];
           if(n.nodeType!==1)continue;
+          // The diagram's script emptied a mark (innerHTML=""), which removes only our host
+          if(l===1&&n.hasAttribute(HOST_ATTR))return true;
           if(n.matches("[data-ark-last-reply]")||n.querySelector("[data-ark-last-reply]"))return true;
         }
       }
