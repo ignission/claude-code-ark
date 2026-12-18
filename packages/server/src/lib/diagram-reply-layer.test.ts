@@ -83,10 +83,11 @@ describe("ボードの最後の返答の層", () => {
     document.body.innerHTML = "<span data-ark-last-reply></span>";
     await frame();
     const mark = document.querySelector("[data-ark-last-reply]") as HTMLElement;
+    // 高さの知らせより前に、幅を持てる形にする (幅が0だと親が重ねられず、高さも届かない)
+    expect(mark.style.display).toBe("block");
+    expect(mark.style.width).toBe("100%");
     sendSpace(120.4);
     expect(mark.style.height).toBe("120px");
-    // インラインの要素は高さを持てないので block にする
-    expect(mark.style.display).toBe("block");
     sendSpace(0);
     expect(mark.style.height).toBe("");
   });

@@ -24,6 +24,7 @@ export const DIAGRAM_REPLY_LAYER_MARKER = "ark-diagram-reply-layer";
  *   Claude が次に描き直すときに目印を置く (毎ターンの念押しで頼む。board-session-start-hook.ts)
  * - 親が知らせてくる高さ (`ark:diagram-last-reply-space`) だけ、目印の要素の高さを空ける。
  *   図の残りは、重ねた返答の下へ押し下げられる
+ * - 目印は見つけた時点で幅を持たせる (空のインライン要素や、横並びの中の空の要素は幅が0で、重ねられない)
  * - SVG の要素の目印は使わない (高さを空けられない)
  */
 export const REPLY_LAYER = `<script id="${DIAGRAM_REPLY_LAYER_MARKER}">
@@ -43,9 +44,12 @@ export const REPLY_LAYER = `<script id="${DIAGRAM_REPLY_LAYER_MARKER}">
   }
   function reserve(el){
     if(!el)return;
+    // The mark must have a width before the parent can lay the reply over it: an empty
+    // inline element, or an empty item in a row, is 0 wide. Give it one up front
+    if(getComputedStyle(el).display==="inline")el.style.display="block";
+    if(el.getBoundingClientRect().width===0&&el.style.width!=="100%")el.style.width="100%";
     var h=space>0?space+"px":"";
     if(el.style.height!==h)el.style.height=h;
-    if(space>0&&getComputedStyle(el).display==="inline")el.style.display="block";
   }
   var resizeObserver=null;
   function report(){

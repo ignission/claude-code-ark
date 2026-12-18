@@ -6,12 +6,13 @@
  * この部品の高さを層へ返して、地図の中にその高さを空けさせる。
  * - 本文はチャットと同じ Markdown の描画 (SplitChatPane.tsx の AssistantTextCard)
  * - 高さは図の表示領域の4割まで。長い返答は枠の中でスクロールし、返答が替わると先頭に戻る
- * - 地は透かし、下の地図の色を見せる。文字は Ark の色 (地図と同じくシステムの light / dark に従う)
+ * - 地と文字は Ark のカードの色 (地図と同じくシステムの light / dark に従う)。地を透かすと、
+ *   目印が地図の色付きのカードの中にあるとき文字が読めなくなる
  * - 見出しと枠の名前は、作業の途中の文か、ターンを終えた返答かで替える
  */
 
 import type { CSSProperties } from "react";
-import { useLayoutEffect, useRef } from "react";
+import { memo, useLayoutEffect, useRef } from "react";
 import type {
   BoardLastReply,
   BoardLastReplySlot,
@@ -40,7 +41,8 @@ export function lastReplyOverlayStyle(
   };
 }
 
-export function LastReplyOverlay({
+/** 地図のスクロールのたびに親が描き直すので、メモ化して Markdown の描画を巻き込まない */
+export const LastReplyOverlay = memo(function LastReplyOverlay({
   reply,
   sessionId,
   maxHeight,
@@ -74,7 +76,7 @@ export function LastReplyOverlay({
       ref={ref}
       data-testid="last-reply"
       aria-label={label}
-      className="rounded-[10px] border border-border text-foreground"
+      className="rounded-[10px] border border-border bg-card text-foreground shadow-sm"
     >
       <div className="px-4 pt-1.5 text-xs font-medium text-muted-foreground">
         {label}
@@ -89,4 +91,4 @@ export function LastReplyOverlay({
       </div>
     </section>
   );
-}
+});
