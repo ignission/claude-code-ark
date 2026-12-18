@@ -87,6 +87,10 @@ describe("ボードの最後の返答", () => {
     expect(shadowOf(target)?.querySelector(".label")?.textContent).toBe(
       "Claudeの返答 (作業の途中)"
     );
+    // 返答の枠も、見出しと同じ名前の region にする
+    const box = shadowOf(target)?.querySelector(".box");
+    expect(box?.getAttribute("role")).toBe("region");
+    expect(box?.getAttribute("aria-label")).toBe("Claudeの返答 (作業の途中)");
     sendReply("", "");
     expect(target.querySelector("[data-ark-last-reply-body]")).toBeNull();
   });
@@ -116,6 +120,20 @@ describe("ボードの最後の返答", () => {
     expect(event.defaultPrevented).toBe(true);
     expect(sent).toEqual([
       { type: "ark:diagram-open-link", href: "src/app.ts" },
+    ]);
+  });
+
+  it("中クリックでも親へ開く知らせを送る", () => {
+    document.body.innerHTML = "<div data-ark-last-reply></div>";
+    sendReply("a1", '<p><a href="https://example.com">x</a></p>');
+    const link = shadowOf(
+      document.querySelector("[data-ark-last-reply]") as Element
+    )?.querySelector("a");
+    link?.dispatchEvent(
+      new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 })
+    );
+    expect(sent).toEqual([
+      { type: "ark:diagram-open-link", href: "https://example.com" },
     ]);
   });
 

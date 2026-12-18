@@ -17,7 +17,10 @@ export const DIAGRAM_REPLY_LAYER_MARKER = "ark-diagram-reply-layer";
  *   返答が替わったら描き直すので、スクロールは先頭に戻る
  * - 送られる HTML は親が Markdown から作ったもので、生の HTML を通さない (スクリプトや外部の画像は無い)
  * - 返答の中のリンクは、shadow DOM の外のリンク層には見えない (クリックの対象が要素の外へは付け替わる)。
- *   この層が拾い、リンク層と同じ `ark:diagram-open-link` を親へ送る
+ *   この層が拾い (中クリックも)、リンク層と同じ `ark:diagram-open-link` を親へ送る
+ * - 返答の枠は見出しと同じ名前の region にする (読み上げでも、途中か最後の返答かが分かる)
+ * - 返答の本文を図の port へ送るのは、図が会話と同じ Claude の書いたものだから。図のスクリプトが
+ *   本文を読めても、外へ送る経路は CSP で塞いである (diagram-file.ts の injectCsp)
  * - `data-ark-last-reply` を付けた要素が無ければ何もしない。地図の外にも出さない (返答を地図と別に
  *   出すと、地図と分かれて見える)。古い地図は Claude が次に描き直すときに目印を置く
  *   (毎ターンの念押しで頼む。board-session-start-hook.ts)。SVG の要素には足さない (中に足した HTML は描かれない)
@@ -47,7 +50,7 @@ export const REPLY_LAYER = `<script id="${DIAGRAM_REPLY_LAYER_MARKER}">
     var hosts=document.querySelectorAll("["+HOST_ATTR+"]");
     for(var i=0;i<hosts.length;i++)if(hosts[i].parentNode)hosts[i].parentNode.removeChild(hosts[i]);
   }
-  function onClick(event){
+  function onActivate(event){
     var target=event.target&&event.target.closest?event.target.closest("a[href]"):null;
     if(!target)return;
     var href=target.getAttribute("href");
@@ -66,9 +69,16 @@ export const REPLY_LAYER = `<script id="${DIAGRAM_REPLY_LAYER_MARKER}">
     root.appendChild(label);
     var box=document.createElement("div");
     box.className="box";
+    box.setAttribute("role","region");
+    box.setAttribute("aria-label",state.label);
     box.innerHTML=state.html;
     root.appendChild(box);
-    root.addEventListener("click",onClick);
+    root.addEventListener("click",onActivate);
+    // A middle click arrives as auxclick, not click (as in the link layer)
+    root.addEventListener("auxclick",function(event){
+      if(event.button!==1)return;
+      onActivate(event);
+    });
   }
   var observer=null;
   var scheduled=false;
