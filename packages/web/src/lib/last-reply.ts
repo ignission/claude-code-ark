@@ -1,8 +1,8 @@
 /**
  * 会話の地図の中 (`data-ark-last-reply` の要素) に出す「Claudeの最後の返答」を、会話ビューのJSONLの
  * イベント列から選ぶ。地図は会話の履歴を隠すので、返答の本文だけは端末を開かずに読めるようにする。
- * 選ぶのは会話ビュー (SplitChatPane.tsx) で、board-last-reply-store.ts を通して図へ渡し、
- * 図の中の層 (server の diagram-reply-layer.ts) が描く。地図かどうかは useConversationMap.ts。
+ * 選ぶのは会話ビュー (SplitChatPane.tsx) で、board-last-reply-store.ts を通して図のペインへ渡し、
+ * 目印の位置に iframe の外から重ねて描く (LastReplyOverlay.tsx)。地図かどうかは useConversationMap.ts。
  *
  * 決まり:
  * - 出すのは、主系列 (サブエージェントの対話を除く) の最新の `assistant-text` 1つだけ。

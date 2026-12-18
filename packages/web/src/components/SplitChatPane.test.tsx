@@ -1464,7 +1464,7 @@ describe("SplitChatPane: ボードへ渡す最後の返答", () => {
       },
     });
 
-  it("主系列の最後の返答を Markdown の HTML にして置き、アンマウントで消す", () => {
+  it("主系列の最後の返答を置き、アンマウントで消す", () => {
     const { emitServer } = renderChat();
     act(() =>
       emitServer("session:jsonl-snapshot", {
@@ -1482,7 +1482,7 @@ describe("SplitChatPane: ボードへ渡す最後の返答", () => {
     );
     const reply = getBoardLastReply("s1");
     expect(reply?.endTurn).toBe(true);
-    expect(reply?.html).toContain("<strong>答え</strong>");
+    expect(reply?.text).toBe("**答え**です");
     for (const { root, container } of mountedRoots.splice(0)) {
       act(() => root.unmount());
       container.remove();

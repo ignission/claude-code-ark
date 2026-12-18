@@ -108,7 +108,6 @@ import {
 import { m } from "@/lib/i18n";
 import type { JsonlParsedEvent } from "@/lib/jsonl-event-parser";
 import { type LastReply, lastReplyOf, nextLastReply } from "@/lib/last-reply";
-import { lastReplyHtml } from "@/lib/last-reply-html";
 import { splitTextWithUrls } from "@/lib/linkify";
 import { isMermaidCodeClass } from "@/lib/mermaid-block-utils";
 import { type NextAction, pendingNextActions } from "@/lib/next-actions";
@@ -700,7 +699,7 @@ function createMarkdownComponents(sessionId: string): Components {
   };
 }
 
-function AssistantTextCard({
+export function AssistantTextCard({
   text,
   sessionId,
 }: {
@@ -1511,22 +1510,14 @@ export function SplitChatPane({
   useEffect(() => {
     setLastReply(prev => nextLastReply(prev, lastReplyOf(events)));
   }, [events]);
-  const lastReplyMarkup = useMemo(
-    () => (lastReply ? lastReplyHtml(lastReply.text) : null),
-    [lastReply]
-  );
   useEffect(() => {
     setBoardLastReply(
       session.id,
-      lastReply && lastReplyMarkup !== null
-        ? {
-            id: lastReply.id,
-            html: lastReplyMarkup,
-            endTurn: lastReply.endTurn,
-          }
+      lastReply
+        ? { id: lastReply.id, text: lastReply.text, endTurn: lastReply.endTurn }
         : null
     );
-  }, [session.id, lastReply, lastReplyMarkup]);
+  }, [session.id, lastReply]);
   useEffect(() => () => setBoardLastReply(session.id, null), [session.id]);
   const [answeredNextActionsId, setAnsweredNextActionsId] = useState<
     string | null

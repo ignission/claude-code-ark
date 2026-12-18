@@ -15,7 +15,7 @@ export const BOARD_TURN_REMINDER_HOOK_FILENAME =
  * 自分の判断では足さず、ユーザーに頼まれたとき (入力欄の TODO ボタンを含む) だけ足す。図にTODOを描くときの
  * `data-ark-todo` は、ボタンを付ける層 (diagram-todo-layer.ts) の目印で、置き場所の規約ではない。
  * `data-ark-next` も同じく、次の一手を並べる層 (diagram-next-layer.ts) の目印。
- * `data-ark-last-reply` は、最後の返答を描く層 (diagram-reply-layer.ts) の目印。
+ * `data-ark-last-reply` は、最後の返答を重ねる場所を知らせる層 (diagram-reply-layer.ts) の目印。
  *
  * next_actions の文だけは、頼まれていなくても使うよう促す。人が打たずに選んで進める
  * ための選択肢で、Claude が出さなければ画面に何も出ないため。Ark はセッションへ作業の

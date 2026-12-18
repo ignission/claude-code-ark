@@ -3,159 +3,106 @@ import { createCachedMinifier } from "./injected-minify.js";
 export const DIAGRAM_REPLY_LAYER_MARKER = "ark-diagram-reply-layer";
 
 /**
- * ボードの図の `data-ark-last-reply` を付けた要素に、Claudeの最後の返答を描く層。
+ * ボードの図の `data-ark-last-reply` を付けた要素の上に、Claudeの最後の返答を出すための層。
  *
  * 会話の地図は会話の履歴の代わりに出るので、返答を読むのに端末を開かずに済むよう、地図の中
- * (「いま」の下) に最後の返答を出す。置き場所は Claude が決め、空の要素に `data-ark-last-reply` を
- * 付けて描く。中身は Ark が持つ: 親 (DiagramPane.tsx) が、会話ビューが選んだ返答
- * (どれを出すかは web の last-reply.ts) を Markdown から HTML にして port で送り、この層が描く。
- * 作りは次の一手の層 (diagram-next-layer.ts) と同じ。
+ * (「いま」の下) に最後の返答を出す。置き場所は Claude が決め、空の要素に `data-ark-last-reply` を付ける。
  *
- * - 返答は要素の中に足す shadow DOM に描く (図の CSS と混ざらない。図を画像にする層の写しにも入らない)。
- *   文字の色と書体は図から受け継ぎ、枠や地の色は半透明の灰にして、図の light / dark のどちらにも合わせる
- * - 高さは図の表示領域の4割までにし、長い返答は枠の中でスクロールさせる (地図の残りを押し出さない)。
- *   返答が替わったら描き直すので、スクロールは先頭に戻る
- * - 送られる HTML は親が Markdown から作ったもので、生の HTML を通さない (スクリプトや外部の画像は無い)
- * - 返答の中のリンクは、shadow DOM の外のリンク層には見えない (クリックの対象が要素の外へは付け替わる)。
- *   この層が拾い (中クリックも)、リンク層と同じ `ark:diagram-open-link` を親へ送る
- * - 返答の枠は見出しと同じ名前の region にする (読み上げでも、途中か最後の返答かが分かる)
- * - 返答の本文は図のスクリプトからも読める。図を書くのは返答を書いたのと同じ Claude なので、
- *   図はもともと返答と同じ中身 (会話の要約、次の一手、TODO の文) を持ち、新しく見せるものは無い。
- *   CSP は図の外への通信を止めるが、図の iframe 自身のページ移動は止めないので、外へ出さない根拠にはしない
- * - `data-ark-last-reply` を付けた要素が無ければ何もしない。地図の外にも出さない (返答を地図と別に
- *   出すと、地図と分かれて見える)。古い地図は Claude が次に描き直すときに目印を置く
- *   (毎ターンの念押しで頼む。board-session-start-hook.ts)。SVG の要素には足さない (中に足した HTML は描かれない)
- * - 図のスクリプトが目印の要素を差し替えたり足したり、中身を空にしたりしたら、覚えている返答で描き直す
- * - 本文を選んでいる最中のクリックではリンクを開かない (リンク層と同じ)
+ * **返答の本文は図に渡さない。** 本文は親 (DiagramPane.tsx と LastReplyOverlay.tsx) が iframe の外で描き、
+ * 目印の位置に重ねる。この層が受け取るのは、空けておく高さの数値だけ。
+ * - 図のスクリプトは信頼しない。図はリポジトリにコミットされたファイルでもありうる
+ *   (チェックアウトで更新時刻が新しくなり、いまの会話の地図とみなされることがある)
+ * - 図の iframe は sandbox と CSP で外への通信を止めているが、iframe 自身のページ移動は止められない。
+ *   移動に本文を載せられると、親が移動に気づいて port を閉じる前にリクエストが出てしまう。
+ *   本文を図の文書に入れなければ、どう移動されても本文は外へ出ない
+ * - 図に分かるのは、空けた高さ (返答の長さのおおよそ) と、返答が替わった時刻だけ
+ *
+ * 層の仕事:
+ * - 最初の (SVG でない) 目印の位置・幅と、図の表示領域の高さを親へ知らせる
+ *   (`ark:diagram-last-reply-slot`)。スクロール、大きさの変化、図の書き換えのたびに、変わっていれば知らせ直す。
+ *   目印が無ければ `present: false` を知らせ、親は何も重ねない。古い地図はこの形になり、
+ *   Claude が次に描き直すときに目印を置く (毎ターンの念押しで頼む。board-session-start-hook.ts)
+ * - 親が知らせてくる高さ (`ark:diagram-last-reply-space`) だけ、目印の要素の高さを空ける。
+ *   図の残りは、重ねた返答の下へ押し下げられる
+ * - SVG の要素の目印は使わない (高さを空けられない)
  */
 export const REPLY_LAYER = `<script id="${DIAGRAM_REPLY_LAYER_MARKER}">
 (function(){
   "use strict";
   var port=null;
-  var state=null;
-  var HOST_ATTR="data-ark-last-reply-body";
-  var STYLE=":host{display:block}"+
-    ".label{margin:6px 0 4px;font-size:11px;font-weight:600;opacity:.7}"+
-    ".box{max-height:40vh;overflow:auto;margin:0 0 6px;padding:2px 12px;border:1px solid rgba(127,127,127,.35);border-radius:10px;background:rgba(127,127,127,.07);overflow-wrap:anywhere;font-size:13px;line-height:1.6}"+
-    "p,ul,ol,pre,blockquote,table{margin:.5em 0}"+
-    "ul,ol{padding-left:1.4em}"+
-    "h1,h2,h3,h4,h5,h6{font-size:1em;margin:.7em 0 .3em}"+
-    "code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.92em;padding:0 .25em;border-radius:4px;background:rgba(127,127,127,.16)}"+
-    "pre{overflow:auto;padding:8px 10px;border-radius:6px;background:rgba(127,127,127,.16)}"+
-    "pre code{padding:0;background:none}"+
-    "blockquote{padding-left:.8em;border-left:3px solid rgba(127,127,127,.45);opacity:.85}"+
-    "table{border-collapse:collapse;display:block;overflow:auto}"+
-    "th,td{padding:2px 8px;border:1px solid rgba(127,127,127,.35)}"+
-    "a{color:#3b82f6}"+
-    "hr{border:0;border-top:1px solid rgba(127,127,127,.35)}";
-  function clear(){
-    var hosts=document.querySelectorAll("["+HOST_ATTR+"]");
-    for(var i=0;i<hosts.length;i++)if(hosts[i].parentNode)hosts[i].parentNode.removeChild(hosts[i]);
-  }
-  function hasTextSelection(){
-    try{
-      var sel=window.getSelection?window.getSelection():null;
-      return !!(sel&&sel.isCollapsed===false&&String(sel).length>0);
-    }catch(e){return false;}
-  }
-  function onActivate(event){
-    var target=event.target&&event.target.closest?event.target.closest("a[href]"):null;
-    if(!target)return;
-    var href=target.getAttribute("href");
-    if(href==null||href.charAt(0)==="#")return;
-    event.preventDefault();
-    event.stopPropagation();
-    // A click that ends a selection on a link must not open it (as in the link layer)
-    if(hasTextSelection())return;
-    if(port)port.postMessage({type:"ark:diagram-open-link",href:href});
-  }
-  function content(root){
-    var style=document.createElement("style");
-    style.textContent=STYLE;
-    root.appendChild(style);
-    var label=document.createElement("div");
-    label.className="label";
-    label.textContent=state.label;
-    root.appendChild(label);
-    var box=document.createElement("div");
-    box.className="box";
-    box.setAttribute("role","region");
-    box.setAttribute("aria-label",state.label);
-    box.innerHTML=state.html;
-    root.appendChild(box);
-    root.addEventListener("click",onActivate);
-    // A middle click arrives as auxclick, not click (as in the link layer)
-    root.addEventListener("auxclick",function(event){
-      if(event.button!==1)return;
-      onActivate(event);
-    });
-  }
-  var observer=null;
+  var space=0;
+  var mark=null;
+  var last="";
   var scheduled=false;
-  // Only changes to marked elements count. Other layers (TODO, next actions, sketch)
-  // also edit the DOM; reacting to them would make two layers redraw each other forever
-  function touchesMarks(records){
-    for(var i=0;i<records.length;i++){
-      var r=records[i];
-      if(r.type==="attributes")return true;
-      var lists=[r.addedNodes,r.removedNodes];
-      for(var l=0;l<2;l++){
-        for(var j=0;j<lists[l].length;j++){
-          var n=lists[l][j];
-          if(n.nodeType!==1)continue;
-          // The diagram's script emptied a mark (innerHTML=""), which removes only our host
-          if(l===1&&n.hasAttribute(HOST_ATTR))return true;
-          if(n.matches("[data-ark-last-reply]")||n.querySelector("[data-ark-last-reply]"))return true;
-        }
-      }
+  function find(){
+    var marks=document.querySelectorAll("[data-ark-last-reply]");
+    for(var i=0;i<marks.length;i++){
+      if(marks[i].namespaceURI!=="http://www.w3.org/2000/svg")return marks[i];
     }
-    return false;
+    return null;
   }
-  function observe(){
-    if(!observer){
-      if(typeof MutationObserver!=="function")return;
-      observer=new MutationObserver(function(records){
-        if(scheduled||!touchesMarks(records))return;
-        scheduled=true;
-        setTimeout(function(){scheduled=false;render();},0);
-      });
+  function reserve(el){
+    if(!el)return;
+    var h=space>0?space+"px":"";
+    if(el.style.height!==h)el.style.height=h;
+    if(space>0&&getComputedStyle(el).display==="inline")el.style.display="block";
+  }
+  var resizeObserver=null;
+  function report(){
+    scheduled=false;
+    if(!port)return;
+    var next=find();
+    if(next!==mark){
+      if(mark&&mark.isConnected)mark.style.height="";
+      mark=next;
+      if(resizeObserver&&mark)resizeObserver.observe(mark);
     }
-    observer.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:["data-ark-last-reply"]});
-  }
-  function render(){
-    if(observer)observer.disconnect();
-    draw();
-    if(state&&state.html)observe();
-  }
-  function draw(){
-    clear();
-    if(!state||!state.html)return;
-    var targets=document.querySelectorAll("[data-ark-last-reply]");
-    for(var i=0;i<targets.length;i++){
-      // An HTML child of an SVG element is not rendered: put the mark on an HTML element
-      if(targets[i].namespaceURI==="http://www.w3.org/2000/svg")continue;
-      var host=document.createElement("div");
-      host.setAttribute(HOST_ATTR,"");
-      host.setAttribute("style","all:initial;display:block;color:inherit;font:inherit;");
-      content(host.attachShadow({mode:"open"}));
-      targets[i].appendChild(host);
+    reserve(mark);
+    var msg;
+    if(!mark){
+      msg={type:"ark:diagram-last-reply-slot",present:false};
+    }else{
+      var r=mark.getBoundingClientRect();
+      msg={type:"ark:diagram-last-reply-slot",present:true,x:r.left,y:r.top,width:r.width,viewportHeight:window.innerHeight};
     }
+    var key=JSON.stringify(msg);
+    if(key===last)return;
+    last=key;
+    port.postMessage(msg);
   }
-  function valid(data){
-    return !!data&&typeof data.id==="string"&&typeof data.label==="string"&&typeof data.html==="string";
+  function schedule(){
+    if(scheduled)return;
+    scheduled=true;
+    if(typeof requestAnimationFrame==="function")requestAnimationFrame(report);
+    else setTimeout(report,0);
+  }
+  function watch(){
+    window.addEventListener("scroll",schedule,true);
+    window.addEventListener("resize",schedule);
+    if(typeof ResizeObserver==="function"){
+      resizeObserver=new ResizeObserver(schedule);
+      resizeObserver.observe(document.documentElement);
+    }
+    // Any change can move the mark. Reporting only posts a message (and sets the mark's
+    // height to the same value), so it does not feed the other layers' observers
+    if(typeof MutationObserver==="function"){
+      new MutationObserver(schedule).observe(document.documentElement,{childList:true,subtree:true,attributes:true});
+    }
   }
   window.addEventListener("message",function(event){
     if(port||!event.data||event.data.type!=="ark:diagram-init"||!event.ports||!event.ports[0])return;
     port=event.ports[0];
     port.addEventListener("message",function(e){
       var data=e.data;
-      if(!data||data.type!=="ark:diagram-last-reply"||!valid(data))return;
-      // The same reply again (a new port, a reload of the list): keep the scroll position
-      if(state&&state.id===data.id&&state.html===data.html&&state.label===data.label)return;
-      state=data;
-      render();
+      if(!data||data.type!=="ark:diagram-last-reply-space")return;
+      if(typeof data.height!=="number"||!(data.height>=0)||!isFinite(data.height))return;
+      space=Math.round(data.height);
+      reserve(mark);
+      schedule();
     });
     port.start();
+    watch();
+    report();
   });
 })();
 </script>`;

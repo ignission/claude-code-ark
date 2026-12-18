@@ -12,8 +12,10 @@ const source = REPLY_LAYER.slice(
   REPLY_LAYER.lastIndexOf("</script>")
 );
 
-let sent: unknown[];
+const sent: Array<Record<string, unknown>> = [];
 let toLayer: ((event: MessageEvent) => void) | null = null;
+
+const frame = () => new Promise(resolve => setTimeout(resolve, 30));
 
 /** 層を1回だけ走らせ、port を渡す (window のリスナーはテストをまたいで残るため) */
 let started = false;
@@ -23,7 +25,7 @@ function start() {
   // biome-ignore lint/security/noGlobalEval: 注入するスクリプトをそのまま走らせる
   (0, eval)(source);
   const port = {
-    postMessage: (message: unknown) => sent.push(message),
+    postMessage: (message: Record<string, unknown>) => sent.push(message),
     addEventListener: (_type: string, fn: (event: MessageEvent) => void) => {
       toLayer = fn;
     },
@@ -36,153 +38,88 @@ function start() {
   window.dispatchEvent(event);
 }
 
-function sendReply(id: string, html: string, label = "Claudeの最後の返答") {
+function sendSpace(height: unknown) {
   toLayer?.(
     new MessageEvent("message", {
-      data: { type: "ark:diagram-last-reply", id, label, html },
+      data: { type: "ark:diagram-last-reply-space", height },
     })
   );
 }
 
-function shadowOf(el: Element): ShadowRoot | null {
-  return el.querySelector("[data-ark-last-reply-body]")?.shadowRoot ?? null;
-}
+const lastSlot = () =>
+  sent.filter(m => m.type === "ark:diagram-last-reply-slot").at(-1);
 
+// 層は同じ知らせを送り直さないので、送られたものはテストをまたいで持ち、最後のものを見る
 beforeEach(() => {
-  sent = [];
   start();
 });
 
-afterEach(() => {
-  sendReply("", "");
+afterEach(async () => {
+  sendSpace(0);
   document.body.innerHTML = "";
+  await frame();
 });
 
-describe("ボードの最後の返答", () => {
-  it("data-ark-last-reply の要素に、見出しと返答を高さの上限付きの枠で描く", () => {
+describe("ボードの最後の返答の層", () => {
+  it("目印の位置と表示領域の高さを知らせる。本文は受け取らず、図の中に返答の文字を入れない", async () => {
     document.body.innerHTML = "<div data-ark-last-reply></div>";
-    sendReply("a1", "<p><strong>結論</strong>です</p>");
-    const root = shadowOf(
-      document.querySelector("[data-ark-last-reply]") as Element
-    );
-    expect(root?.querySelector(".label")?.textContent).toBe(
-      "Claudeの最後の返答"
-    );
-    expect(root?.querySelector(".box strong")?.textContent).toBe("結論");
-    // 高さの上限とスクロールは層の style が持つ
-    expect(root?.querySelector("style")?.textContent).toContain(
-      "max-height:40vh;overflow:auto"
-    );
-  });
-
-  it("返答が替わったら描き直し、重ねない。空の HTML なら消す", () => {
-    document.body.innerHTML = "<div data-ark-last-reply></div>";
-    const target = document.querySelector("[data-ark-last-reply]") as Element;
-    sendReply("a1", "<p>一つ目</p>");
-    sendReply("a2", "<p>二つ目</p>", "Claudeの返答 (作業の途中)");
-    expect(target.querySelectorAll("[data-ark-last-reply-body]")).toHaveLength(
-      1
-    );
-    expect(shadowOf(target)?.querySelector(".box")?.textContent).toBe("二つ目");
-    expect(shadowOf(target)?.querySelector(".label")?.textContent).toBe(
-      "Claudeの返答 (作業の途中)"
-    );
-    // 返答の枠も、見出しと同じ名前の region にする
-    const box = shadowOf(target)?.querySelector(".box");
-    expect(box?.getAttribute("role")).toBe("region");
-    expect(box?.getAttribute("aria-label")).toBe("Claudeの返答 (作業の途中)");
-    sendReply("", "");
-    expect(target.querySelector("[data-ark-last-reply-body]")).toBeNull();
-  });
-
-  it("同じ返答が届き直しても描き直さない (読んでいた位置を保つ)", () => {
-    document.body.innerHTML = "<div data-ark-last-reply></div>";
-    sendReply("a1", "<p>x</p>");
-    const host = document.querySelector("[data-ark-last-reply-body]");
-    sendReply("a1", "<p>x</p>");
-    expect(host?.isConnected).toBe(true);
-  });
-
-  it("目印の要素が無ければ何も足さない", () => {
-    document.body.innerHTML = "<p>地図</p>";
-    sendReply("a1", "<p>x</p>");
-    expect(document.querySelector("[data-ark-last-reply-body]")).toBeNull();
-  });
-
-  it("返答の中のリンクは遷移させず、親へ開く知らせを送る", () => {
-    document.body.innerHTML = "<div data-ark-last-reply></div>";
-    sendReply("a1", '<p><a href="src/app.ts">app</a></p>');
-    const link = shadowOf(
-      document.querySelector("[data-ark-last-reply]") as Element
-    )?.querySelector("a");
-    const event = new MouseEvent("click", { bubbles: true, cancelable: true });
-    link?.dispatchEvent(event);
-    expect(event.defaultPrevented).toBe(true);
-    expect(sent).toEqual([
-      { type: "ark:diagram-open-link", href: "src/app.ts" },
-    ]);
-  });
-
-  it("本文を選んでいる最中のクリックでは、遷移を止めるだけで開かない", () => {
-    document.body.innerHTML =
-      "<div data-ark-last-reply></div><p id='t'>選ぶ文</p>";
-    sendReply("a1", '<p><a href="src/app.ts">app</a></p>');
-    const range = document.createRange();
-    range.selectNodeContents(document.getElementById("t") as Node);
-    window.getSelection()?.addRange(range);
-    const link = shadowOf(
-      document.querySelector("[data-ark-last-reply]") as Element
-    )?.querySelector("a");
-    const event = new MouseEvent("click", { bubbles: true, cancelable: true });
-    link?.dispatchEvent(event);
-    window.getSelection()?.removeAllRanges();
-    expect(event.defaultPrevented).toBe(true);
-    expect(sent).toEqual([]);
-  });
-
-  it("図のスクリプトが目印の中身を空にしたら、描き直す", async () => {
-    document.body.innerHTML = "<div data-ark-last-reply></div>";
-    sendReply("a1", "<p>x</p>");
-    const target = document.querySelector("[data-ark-last-reply]") as Element;
-    target.innerHTML = "";
-    await new Promise(resolve => setTimeout(resolve, 10));
-    expect(shadowOf(target)).not.toBeNull();
-  });
-
-  it("中クリックでも親へ開く知らせを送る", () => {
-    document.body.innerHTML = "<div data-ark-last-reply></div>";
-    sendReply("a1", '<p><a href="https://example.com">x</a></p>');
-    const link = shadowOf(
-      document.querySelector("[data-ark-last-reply]") as Element
-    )?.querySelector("a");
-    link?.dispatchEvent(
-      new MouseEvent("auxclick", { bubbles: true, cancelable: true, button: 1 })
-    );
-    expect(sent).toEqual([
-      { type: "ark:diagram-open-link", href: "https://example.com" },
-    ]);
-  });
-
-  it("図のスクリプトが目印の要素を差し替えたら、描き直す", async () => {
-    document.body.innerHTML =
-      "<section><div data-ark-last-reply></div></section>";
-    sendReply("a1", "<p>x</p>");
-    const section = document.querySelector("section") as HTMLElement;
-    section.innerHTML = "<div data-ark-last-reply></div>";
-    await new Promise(resolve => setTimeout(resolve, 10));
-    expect(
-      shadowOf(section.querySelector("[data-ark-last-reply]") as Element)
-    ).not.toBeNull();
-  });
-
-  it("形の合わない知らせは無視する", () => {
-    document.body.innerHTML = "<div data-ark-last-reply></div>";
+    await frame();
+    expect(lastSlot()).toMatchObject({
+      type: "ark:diagram-last-reply-slot",
+      present: true,
+      viewportHeight: window.innerHeight,
+    });
+    // 層へ送るのは高さだけ。本文を送られても目印の中身は空のまま
     toLayer?.(
       new MessageEvent("message", {
-        data: { type: "ark:diagram-last-reply", id: "a1", html: 1 },
+        data: { type: "ark:diagram-last-reply", html: "<p>秘密</p>" },
       })
     );
-    expect(document.querySelector("[data-ark-last-reply-body]")).toBeNull();
+    await frame();
+    expect(document.body.textContent).not.toContain("秘密");
+  });
+
+  it("親が知らせた高さだけ目印に場所を空け、0 で戻す", async () => {
+    document.body.innerHTML = "<span data-ark-last-reply></span>";
+    await frame();
+    const mark = document.querySelector("[data-ark-last-reply]") as HTMLElement;
+    sendSpace(120.4);
+    expect(mark.style.height).toBe("120px");
+    // インラインの要素は高さを持てないので block にする
+    expect(mark.style.display).toBe("block");
+    sendSpace(0);
+    expect(mark.style.height).toBe("");
+  });
+
+  it("目印が無ければ present: false を知らせる。あとから置かれたら知らせ直す", async () => {
+    document.body.innerHTML = "<p>地図</p>";
+    await frame();
+    expect(lastSlot()).toEqual({
+      type: "ark:diagram-last-reply-slot",
+      present: false,
+    });
+    document.body.insertAdjacentHTML(
+      "beforeend",
+      "<div data-ark-last-reply></div>"
+    );
+    await frame();
+    expect(lastSlot()?.present).toBe(true);
+  });
+
+  it("SVG の要素の目印は使わない", async () => {
+    document.body.innerHTML = '<svg><g data-ark-last-reply=""></g></svg>';
+    await frame();
+    expect(lastSlot()?.present).toBe(false);
+  });
+
+  it("形の合わない高さは無視する", async () => {
+    document.body.innerHTML = "<div data-ark-last-reply></div>";
+    await frame();
+    const mark = document.querySelector("[data-ark-last-reply]") as HTMLElement;
+    sendSpace("100");
+    sendSpace(-5);
+    sendSpace(Number.POSITIVE_INFINITY);
+    expect(mark.style.height).toBe("");
   });
 });
 

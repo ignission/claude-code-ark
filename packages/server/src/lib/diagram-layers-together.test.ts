@@ -65,21 +65,19 @@ describe("TODOの層と次の一手の層を一緒に動かす", () => {
       toolUseId: "t1",
       items: [{ label: "次へ", reason: null }],
     });
-    send({
-      type: "ark:diagram-last-reply",
-      id: "r1",
-      label: "Claudeの最後の返答",
-      html: "<p>返答</p>",
-    });
+    send({ type: "ark:diagram-last-reply-space", height: 80 });
     const host = document.querySelector("[data-ark-next-bar]");
-    const replyHost = document.querySelector("[data-ark-last-reply-body]");
     const button = host?.shadowRoot?.querySelector("button");
     const todoHost = document.querySelector("li [data-ark-todo-bar]");
     await wait(30);
     // 作り直されていなければ、同じ要素のまま図に残っている
     expect(button?.isConnected).toBe(true);
     expect(todoHost?.isConnected).toBe(true);
-    expect(replyHost?.isConnected).toBe(true);
+    // 返答の層は目印に場所を空けるだけで、ほかの層のボタンを作り直させない
+    expect(
+      (document.querySelector("[data-ark-last-reply]") as HTMLElement).style
+        .height
+    ).toBe("80px");
     button?.click();
     expect(sent).toContainEqual({
       type: "ark:diagram-next-pick",
