@@ -101,11 +101,11 @@ Claudeは、図、画面のイメージ、触れるモックなど、文章よ�
 ```text
 表示: <config dir>/projects/<cwd>/*.jsonl → tail → Socket.IO → 会話の表示
 入力: 入力欄 → Socket.IO → tmux send-keys → claude CLI
-端末: tmuxセッション ←→ ttyd (WebSocket) ←→ iframe
+端末: tmuxセッション ←→ ttyd (WebSocket) ←→ ghostty-web
 ```
 
 - **tmux** が各 `claude` プロセスをdetachedなセッションで保つので、Arkのサーバーより長く動き続けます。
-- **ttyd** がそのtmuxセッションをWebターミナルとして見せます。セッションごとに1プロセスです。
+- **ttyd** がそのtmuxセッションをWebSocketで出します。セッションごとに1プロセスです。ブラウザ側では [ghostty-web](https://github.com/coder/ghostty-web) が端末を描きます。
 - 会話の内容は、すべてClaudeのtranscriptファイルから読みます。ターミナルの画面を解析して会話を復元することはしません。
 - セッションのメタデータはSQLite (`data/sessions.db`) に保存します。
 

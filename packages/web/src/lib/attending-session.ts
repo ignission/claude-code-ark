@@ -62,7 +62,7 @@ function isPageAttended(): boolean {
 
 /**
  * ページが見えていてフォーカスがあるか。
- * フォーカスが端末 (ttydのiframe) と他のアプリの間を行き来するとき、上の窓のfocus / blurは
+ * フォーカスが子のiframe (図など) と他のアプリの間を行き来するとき、上の窓のfocus / blurは
  * 当てにならないので、イベントに加えて毎秒hasFocus() を見直す (hasFocusは子のiframeを含む)
  */
 export function usePageAttended(): boolean {

@@ -25,8 +25,10 @@ const LEGACY_LEFT_MODE_KEY = "ark-split-left-mode";
 
 const testDoubles = vi.hoisted(() => ({
   splitChatPane: vi.fn(),
-  /** TerminalPane が描画のたびに呼ぶフック。描画の回数を数えるのに使う */
+  /** TerminalPane が描画のたびに描く端末の代役が呼ぶ。描画の回数を数えるのに使う */
   terminalPaneRender: vi.fn(),
+  /** 端末の代役の reconnect */
+  reconnect: vi.fn(),
   /** いまの会話の地図があるか (useConversationMap の返り値) */
   conversationMap: false,
 }));
@@ -65,11 +67,25 @@ vi.mock("../hooks/useMobile", () => ({
   useIsMobile: () => false,
 }));
 
-vi.mock("../hooks/useTerminalLinkInjection", () => ({
-  useTerminalLinkInjection: () => {
-    testDoubles.terminalPaneRender();
-  },
-}));
+// ghostty-web は jsdom に canvas が無く描けないので、フォーカスを受ける要素と取っ手だけの代役にする。
+// 本物と同じく、フォーカスを受ける要素に data-focus-target="terminal" を付ける
+vi.mock("./GhosttyTerminal", async () => {
+  const { useImperativeHandle } = await import("react");
+  return {
+    GhosttyTerminal: ({
+      ref,
+    }: {
+      ref?: import("react").Ref<{ reconnect: () => void; focus: () => void }>;
+    }) => {
+      testDoubles.terminalPaneRender();
+      useImperativeHandle(ref, () => ({
+        reconnect: testDoubles.reconnect,
+        focus: () => {},
+      }));
+      return <div data-focus-target="terminal" tabIndex={-1} />;
+    },
+  };
+});
 
 const mountedRoots: Array<{ root: Root; container: HTMLDivElement }> = [];
 
@@ -208,12 +224,10 @@ const dialogOf = (scope: ParentNode) =>
 /** 窓の枠 (開閉に関係なく常にある) */
 const windowOf = (scope: ParentNode) =>
   scope.querySelector<HTMLElement>('[data-testid="floating-terminal-window"]');
-const terminalIframe = (scope: ParentNode) =>
-  scope.querySelector<HTMLIFrameElement>(
-    'iframe[data-focus-target="terminal"]'
-  );
+const terminalElement = (scope: ParentNode) =>
+  scope.querySelector<HTMLElement>('[data-focus-target="terminal"]');
 const isTerminalHidden = (scope: ParentNode) =>
-  terminalIframe(scope)?.closest(".hidden") != null;
+  terminalElement(scope)?.closest(".hidden") != null;
 
 function latestChatProps(sessionId: string): ObservedChatProps {
   const calls = testDoubles.splitChatPane.mock.calls
@@ -258,6 +272,7 @@ beforeEach(() => {
   localStorage.clear();
   testDoubles.splitChatPane.mockClear();
   testDoubles.terminalPaneRender.mockClear();
+  testDoubles.reconnect.mockClear();
 });
 
 afterEach(() => {
@@ -305,24 +320,24 @@ describe("PC 会話と端末の窓", () => {
     expect(
       left?.querySelector('[data-testid="chat-legacy"]')?.closest(".hidden")
     ).toBeNull();
-    expect(left?.querySelector("iframe")).toBeNull();
-    expect(terminalIframe(container)).not.toBeNull();
+    expect(terminalElement(left as ParentNode)).toBeNull();
+    expect(terminalElement(container)).not.toBeNull();
     expect(isTerminalHidden(container)).toBe(true);
     expect(dialogOf(container)).toBeNull();
     // 古い値は読まず、書き換えもしない
     expect(localStorage.getItem(LEGACY_LEFT_MODE_KEY)).toBe("terminal");
   });
 
-  it("帯から端末の窓を開き、閉じるボタンで閉じる。端末のiframeは同じ要素のまま", () => {
+  it("帯から端末の窓を開き、閉じるボタンで閉じる。端末は同じ要素のまま", () => {
     const sessions = [makeSession("a"), makeSession("b")];
     const container = mount(renderSessions("a", sessions));
     const paneA = container.querySelector('[data-testid="pane-a"]') as Element;
     const paneB = container.querySelector('[data-testid="pane-b"]') as Element;
-    const iframeBeforeA = terminalIframe(paneA);
-    const iframeBeforeB = terminalIframe(paneB);
-    expect(iframeBeforeA).not.toBeNull();
-    expect(iframeBeforeB).not.toBeNull();
-    const parentBeforeA = iframeBeforeA?.parentElement;
+    const terminalBeforeA = terminalElement(paneA);
+    const terminalBeforeB = terminalElement(paneB);
+    expect(terminalBeforeA).not.toBeNull();
+    expect(terminalBeforeB).not.toBeNull();
+    const parentBeforeA = terminalBeforeA?.parentElement;
 
     clickButton(paneA, "端末を開く");
 
@@ -351,11 +366,11 @@ describe("PC 会話と端末の窓", () => {
 
     expect(dialogOf(paneA)).toBeNull();
     expect(isTerminalHidden(paneA)).toBe(true);
-    // 同じiframe要素が同じ親の下に残っている
+    // 同じ端末の要素が同じ親の下に残っている
     // (作り直されていない = ttydが再接続していない証拠。要素の同一性で確認する)
-    expect(terminalIframe(paneA)).toBe(iframeBeforeA);
-    expect(terminalIframe(paneA)?.parentElement).toBe(parentBeforeA);
-    expect(terminalIframe(paneB)).toBe(iframeBeforeB);
+    expect(terminalElement(paneA)).toBe(terminalBeforeA);
+    expect(terminalElement(paneA)?.parentElement).toBe(parentBeforeA);
+    expect(terminalElement(paneB)).toBe(terminalBeforeB);
     // 開閉の状態は保存しない
     expect(localStorage.length).toBe(0);
   });
@@ -386,7 +401,7 @@ describe("PC 会話と端末の窓", () => {
     const session = makeSession("deselect");
     const container = mount(paneSection(session, true));
     const root = mountedRoots.at(-1)?.root;
-    const iframe = terminalIframe(container);
+    const terminal = terminalElement(container);
     clickButton(container, "端末を開く");
     expect(dialogOf(container)).not.toBeNull();
 
@@ -397,14 +412,14 @@ describe("PC 会話と端末の窓", () => {
     act(() => root?.render(paneSection(session, true)));
     expect(dialogOf(container)).toBeNull();
     expect(isTerminalHidden(container)).toBe(true);
-    expect(terminalIframe(container)).toBe(iframe);
+    expect(terminalElement(container)).toBe(terminal);
   });
 
   it("開いたら端末へ、閉じたら会話の入力欄へフォーカスを移す", () => {
     const container = mount(paneSection(makeSession("focus"), true));
 
     clickButton(container, "端末を開く");
-    expect(document.activeElement).toBe(terminalIframe(container));
+    expect(document.activeElement).toBe(terminalElement(container));
 
     clickButton(dialogOf(container) as ParentNode, "端末を閉じる");
     expect(document.activeElement).toBe(
@@ -423,7 +438,7 @@ describe("PC 会話と端末の窓", () => {
       'textarea[data-focus-target="chat-input"]'
     );
     chatInput?.focus();
-    expect(terminalIframe(container)).toBeNull();
+    expect(terminalElement(container)).toBeNull();
 
     clickButton(container, "端末を開く");
 
@@ -444,8 +459,8 @@ describe("PC 会話と端末の窓", () => {
 
     act(() => root?.render(paneSection(makeSession("late-frame"), true)));
 
-    expect(terminalIframe(container)).not.toBeNull();
-    expect(document.activeElement).toBe(terminalIframe(container));
+    expect(terminalElement(container)).not.toBeNull();
+    expect(document.activeElement).toBe(terminalElement(container));
   });
 
   it("端末が現れても、窓を閉じていればフォーカスを動かさない", () => {
@@ -463,7 +478,7 @@ describe("PC 会話と端末の窓", () => {
 
     act(() => root?.render(paneSection(makeSession("late-closed"), true)));
 
-    expect(terminalIframe(container)).not.toBeNull();
+    expect(terminalElement(container)).not.toBeNull();
     expect(document.activeElement).toBe(chatInput);
   });
 
@@ -756,17 +771,14 @@ describe("PC上部バーの1タップ操作と、端末の窓の操作", () => {
     });
   });
 
-  it("再読み込みのボタンは ttyd の iframe を貼り直す", () => {
+  it("再読み込みのボタンは端末に ttyd へつなぎ直させる", () => {
     const container = mount(paneSection(makeSession("quick-reload"), true));
     const dialog = openTerminal(container);
-    const before = terminalIframe(container);
-    expect(before).not.toBeNull();
+    expect(terminalElement(container)).not.toBeNull();
 
     clickButton(dialog, "端末を再読み込み");
 
-    // key が変わって作り直される = ttyd へ繋ぎ直す (要素の同一性で確認する)
-    expect(terminalIframe(container)).not.toBeNull();
-    expect(terminalIframe(container)).not.toBe(before);
+    expect(testDoubles.reconnect).toHaveBeenCalledTimes(1);
   });
 
   /** 実際に押したときと同じく、ボタンにフォーカスを置いてから押す */
@@ -796,18 +808,16 @@ describe("PC上部バーの1タップ操作と、端末の窓の操作", () => {
 
     focusAndClick(openTerminal(container), "端末のバッファをコピー");
 
-    expect(document.activeElement).toBe(terminalIframe(container));
+    expect(document.activeElement).toBe(terminalElement(container));
   });
 
-  it("再読み込みのあとは、貼り直した端末へフォーカスを移す", () => {
+  it("再読み込みのあとは、端末へフォーカスを戻す", () => {
     const container = mount(paneSection(makeSession("focus-reload"), true));
     const dialog = openTerminal(container);
-    const before = terminalIframe(container);
 
     focusAndClick(dialog, "端末を再読み込み");
 
-    expect(terminalIframe(container)).not.toBe(before);
-    expect(document.activeElement).toBe(terminalIframe(container));
+    expect(document.activeElement).toBe(terminalElement(container));
   });
 
   it("端末がまだ無いセッションでは、再読み込みのあとフォーカスを窓に置く", () => {
@@ -835,7 +845,7 @@ describe("PC上部バーの1タップ操作と、端末の窓の操作", () => {
 
     focusAndClick(dialog, "入力バーを隠す");
 
-    expect(document.activeElement).toBe(terminalIframe(container));
+    expect(document.activeElement).toBe(terminalElement(container));
   });
 
   it("入力バーのボタンは押すたびに文言と aria-pressed が入れ替わる", () => {
@@ -1613,7 +1623,7 @@ describe("PC 画面末尾の更新と再描画", () => {
     expect(testDoubles.terminalPaneRender.mock.calls.length).toBe(
       rendersBefore
     );
-    expect(terminalIframe(container)).not.toBeNull();
+    expect(terminalElement(container)).not.toBeNull();
   });
 
   it("関数を差し替えられても、TerminalPane は最新の関数を呼ぶ", () => {

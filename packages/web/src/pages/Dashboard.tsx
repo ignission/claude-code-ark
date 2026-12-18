@@ -1357,7 +1357,7 @@ export default function Dashboard() {
               )}
               <div className="flex-1 overflow-hidden relative">
                 {/* リポジトリグリッドビュー: gridRepoPath が設定されているとき
-                    全 TerminalPane と独立して表示する (ttyd iframe は非マウント) */}
+                    全 TerminalPane と独立して表示する (端末は非マウント) */}
                 {gridRepoPath && !selectedSessionId ? (
                   <RepoGridView
                     repoPath={gridRepoPath}

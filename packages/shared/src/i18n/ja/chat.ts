@@ -63,6 +63,8 @@ export const chat = {
     nothingToCopy: "コピーできる内容がありません",
     copyBufferFailed: "バッファをコピーできませんでした",
     starting: "端末を起動しています",
+    connectionLost:
+      "ttydとの接続が切れました。端末のバーの再読み込みでつなぎ直します",
   },
   panel: {
     label: "パネル",

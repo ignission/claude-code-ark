@@ -18,9 +18,29 @@ vi.mock("../hooks/useMobile", () => ({
   useIsMobile: () => false,
 }));
 
-vi.mock("../hooks/useTerminalLinkInjection", () => ({
-  useTerminalLinkInjection: () => undefined,
+const rendererDoubles = vi.hoisted(() => ({
+  reconnect: vi.fn(),
 }));
+
+// ghostty-web は jsdom に canvas が無く描けないので、置き場所と取っ手だけの代役にする
+vi.mock("./GhosttyTerminal", async () => {
+  const { useImperativeHandle } = await import("react");
+  return {
+    GhosttyTerminal: ({
+      ref,
+      sessionId,
+    }: {
+      ref?: import("react").Ref<{ reconnect: () => void; focus: () => void }>;
+      sessionId: string;
+    }) => {
+      useImperativeHandle(ref, () => ({
+        reconnect: rendererDoubles.reconnect,
+        focus: () => {},
+      }));
+      return <div data-testid="ghostty-terminal" data-session={sessionId} />;
+    },
+  };
+});
 
 const mountedRoots: Array<{ root: Root; container: HTMLDivElement }> = [];
 
@@ -53,7 +73,6 @@ function mountTerminal(
       <TerminalPane
         ref={ref}
         session={session}
-        worktree={undefined}
         tabs={[{ type: "terminal", id: `terminal-${session.id}` }]}
         activeTabIndex={0}
         onTabSelect={vi.fn()}
@@ -81,6 +100,7 @@ function handleOf(
 
 beforeEach(() => {
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  rendererDoubles.reconnect.mockClear();
   toastDoubles.success.mockClear();
   toastDoubles.info.mockClear();
   toastDoubles.error.mockClear();
@@ -103,7 +123,7 @@ describe("TerminalPane (PC上部バーから呼ぶ操作)", () => {
     expect(container.querySelector('[title="セッションを削除"]')).toBeNull();
   });
 
-  it("ttydのiframeを暗い額縁の中に置く", () => {
+  it("端末を暗い額縁の中に置く", () => {
     const { container } = mountTerminal();
 
     const frame = container.querySelector<HTMLElement>(
@@ -114,7 +134,11 @@ describe("TerminalPane (PC上部バーから呼ぶ操作)", () => {
     expect(frame?.style.backgroundColor).toMatch(
       /^(#1c1a17|rgb\(28, 26, 23\))$/
     );
-    expect(frame?.querySelector("iframe")).not.toBeNull();
+    expect(
+      frame
+        ?.querySelector('[data-testid="ghostty-terminal"]')
+        ?.getAttribute("data-session")
+    ).toBe("terminal-handle");
   });
 
   it("取っ手に出すのは端末の窓の上端から呼ぶ操作だけで、ファイル選択のinputは持たない", () => {
@@ -140,16 +164,12 @@ describe("TerminalPane (PC上部バーから呼ぶ操作)", () => {
     expect(onInputBarVisibleChange).toHaveBeenLastCalledWith(true);
   });
 
-  it("reloadでttydのiframeを作り直す", () => {
-    const { ref, container } = mountTerminal();
-    const before = container.querySelector("iframe");
-    expect(before).not.toBeNull();
+  it("reloadで端末にttydへつなぎ直させる", () => {
+    const { ref } = mountTerminal();
 
     act(() => handleOf(ref).reload());
 
-    const after = container.querySelector("iframe");
-    expect(after).not.toBeNull();
-    expect(after).not.toBe(before);
+    expect(rendererDoubles.reconnect).toHaveBeenCalledTimes(1);
   });
 
   it("copyBufferはバッファをクリップボードへ書き、トーストで知らせる", async () => {

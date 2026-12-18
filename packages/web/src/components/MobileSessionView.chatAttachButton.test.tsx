@@ -20,12 +20,9 @@ vi.mock("./DiagramPane", () => ({
   DiagramPane: () => <div data-testid="diagram-pane" />,
 }));
 
-vi.mock("../hooks/useTerminalLinkInjection", () => ({
-  useTerminalLinkInjection: () => undefined,
-}));
-
-vi.mock("../hooks/useTtydReconnect", () => ({
-  useTtydReconnect: () => undefined,
+// ghostty-web は jsdom に canvas が無く描けないので、置き場所だけの代役にする
+vi.mock("./GhosttyTerminal", () => ({
+  GhosttyTerminal: () => <div data-testid="ghostty-terminal" />,
 }));
 
 const mountedRoots: Array<{ root: Root; container: HTMLDivElement }> = [];
