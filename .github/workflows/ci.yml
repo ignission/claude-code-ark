@@ -7,8 +7,10 @@ on:
     branches: [main]
 
 jobs:
+  # macOS の arm64 ランナーは容量不足で割り当てられず、15分後にキャンセルされることがある。
+  # このジョブは OS に依存しないので ubuntu で動かす。macOS の確認は start-script が受け持つ。
   build:
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@v7
