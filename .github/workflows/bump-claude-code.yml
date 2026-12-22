@@ -130,7 +130,7 @@ jobs:
   verify:
     needs: detect
     if: needs.detect.outputs.has_update == 'true'
-    runs-on: macos-latest # 既存 ci.yml と同一環境で緑判定を忠実に行う
+    runs-on: ubuntu-latest # 既存 ci.yml の build と同一環境で緑判定を忠実に行う
     permissions:
       contents: read
     env:
