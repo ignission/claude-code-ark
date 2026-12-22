@@ -2,7 +2,7 @@ name: Bump Claude Code
 
 # 同梱依存 @anthropic-ai/claude-code の新しい npm リリースを毎日検知し、
 # バージョンを引き上げる PR を作成する。マージ前の検証は「in-job 品質ゲート」
-# （verify ジョブ内で実行する pnpm check + pnpm build）で行い、緑なら squash マージする。
+# （verify ジョブ内で実行する pnpm check + pnpm test + pnpm build）で行い、緑なら squash マージする。
 # 新版が無ければ何もしない。
 #
 # セキュリティ設計（サプライチェーン対策）:
@@ -130,7 +130,7 @@ jobs:
   verify:
     needs: detect
     if: needs.detect.outputs.has_update == 'true'
-    runs-on: macos-latest # 既存 ci.yml と同一環境で緑判定を忠実に行う
+    runs-on: ubuntu-latest # 既存 ci.yml の build と同一環境で緑判定を忠実に行う
     permissions:
       contents: read
     env:
@@ -214,7 +214,7 @@ jobs:
           path: ${{ runner.temp }}/bumped
           if-no-files-found: error
           retention-days: 1
-      - name: Gate - in-job quality gate (type check and build)
+      - name: Gate - in-job quality gate (type check, test and build)
         id: gate
         continue-on-error: true
         run: |
@@ -223,6 +223,7 @@ jobs:
           # 成果物は既にアップロード済み（不変）なので、ここでのツリー変更は反映されない。
           pnpm install --no-frozen-lockfile
           pnpm check
+          pnpm test
           pnpm build
 
   # 書き込み（commit/push/PR/merge）を行うジョブ。未検証コードは一切実行しない。
@@ -306,7 +307,7 @@ jobs:
           branch="chore/bump-claude-code-$LATEST"
           url=$(gh pr create --base main --head "$branch" \
             --title "chore(deps): bump @anthropic-ai/claude-code to $LATEST" \
-            --body "npm latest \`$LATEST\` へ自動追従（\`$CURRENT\` → \`$LATEST\`）。毎日の bump-claude-code ワークフローが作成しました。マージ前検証は in-job 品質ゲート（pnpm check + build）で実施済みです。")
+            --body "npm latest \`$LATEST\` へ自動追従（\`$CURRENT\` → \`$LATEST\`）。毎日の bump-claude-code ワークフローが作成しました。マージ前検証は in-job 品質ゲート（pnpm check + test + build）で実施済みです。")
           echo "url=$url" >> "$GITHUB_OUTPUT"
       - name: Check base freshness (TOCTOU guard)
         id: freshness
@@ -347,5 +348,5 @@ jobs:
           gh label create automerge-blocked --color B60205 \
             --description "in-job gate failed; needs manual fix" --force >/dev/null 2>&1 || true
           gh pr edit "$PR_URL" --add-label automerge-blocked >/dev/null 2>&1 || true
-          echo "::error::in-job 品質ゲート（pnpm check/build）が失敗（$CURRENT → $LATEST）。PR 残置(automerge-blocked): $PR_URL"
+          echo "::error::in-job 品質ゲート（pnpm check/test/build）が失敗（$CURRENT → $LATEST）。PR 残置(automerge-blocked): $PR_URL"
           exit 1
